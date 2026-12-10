@@ -8,6 +8,7 @@ let activePage = 'main';
 let activeEpisode = localStorage.getItem('reelsync_episode') || '';
 let filters = { ly: '', vfx: '', imgMaker: '', imgComment: '', vidMaker: '', vidComment: '' };
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
+let viewingVersionIdx = null, verCompareMode = false, vidSyncOffset = 0, cmpLeftIdx = 0, cmpRightIdx = 0;
 let stagedFiles = [], commentImages = [];
 let lyFrame = 1, lyPlaying = false, lyTimer = null;
 let selCol = null, selShots = new Set(), isDraggingSel = false, dragAnchorIdx = -1, internalClip = [];
@@ -522,14 +523,110 @@ function renderDrawer() {
     ? `${db.config.imageRoot}\\${shot.imgAssignee}\\${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}\\${shot.id}_1.png（同版覆盖）`
     : `${db.config.videoRoot}\\${db.config.episode}\\${stageKey === 'draft' ? 'MP4' : 'FIX'}\\${shot.id}.mp4（同名覆盖）`;
 
+  const versions = Array.isArray(cell.versions) ? cell.versions : [];
+  const isViewingHistory = viewingVersionIdx !== null && versions[viewingVersionIdx];
+  const activeVerObj = isViewingHistory ? versions[viewingVersionIdx] : null;
+  const displayFiles = isViewingHistory ? (activeVerObj.files || []) : (cell.files || []);
+  if (activeFileIndex >= displayFiles.length) activeFileIndex = Math.max(0, displayFiles.length - 1);
+
+  const verBadge = document.getElementById('dwVersionBadge');
+  if (verBadge) {
+    if (isViewingHistory) {
+      verBadge.textContent = `历史版 ${activeVerObj.label || ('V' + activeVerObj.version)}`;
+      verBadge.className = 'badge b-amber';
+    } else {
+      verBadge.textContent = `V${cell.version || 1} 当前版`;
+      verBadge.className = 'badge b-blue';
+    }
+  }
+  const hasPrevVer = versions.length >= 2 || (versions.length === 1 && !isViewingHistory && versions[0].version !== cell.version);
+  document.getElementById('btnPrevVersion')?.classList.toggle('hidden', !hasPrevVer || (isViewingHistory && viewingVersionIdx === 0));
+  document.getElementById('btnBackCurVersion')?.classList.toggle('hidden', !isViewingHistory);
+  document.getElementById('btnCompareVersion')?.classList.toggle('hidden', !hasPrevVer);
+
+  const prevNotesBox = document.getElementById('dwPrevNotesBox');
+  const prevNotesList = document.getElementById('dwPrevNotesList');
+  const unresolvedPrev = (cell.history || []).filter(h => h.action && (h.action.includes('返修') || h.action.includes('退回') || h.action.includes('意见')) && !h.resolvedInVersion && h.version && h.version < cell.version);
+  if (prevNotesBox && prevNotesList) {
+    prevNotesBox.classList.toggle('hidden', unresolvedPrev.length === 0);
+    prevNotesList.innerHTML = unresolvedPrev.map((h, idx) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;background:var(--bg);padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:11px;">
+        <span><b>[V${h.version}${h.timecode ? ` @ ${h.timecode}` : ''}]</b> ${h.user}：${h.comment}</span>
+        <div style="display:flex;gap:4px;">
+          <button onclick="jumpToVersionNote(${h.version}, '${h.timecode || ''}')" style="padding:2px 6px;">🔍 看原画面</button>
+          <button onclick="jumpToCurrentNote('${h.timecode || ''}')" style="padding:2px 6px;">▶ 在新版核对</button>
+          <button onclick="resolvePrevNote('${shot.id}','${stageKey}','${trackKey}',${idx})" class="btn-success" style="padding:2px 6px;">✅ 已解决</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  const verCmpPane = document.getElementById('verComparePane');
+  if (verCmpPane) {
+    if (verCompareMode && hasPrevVer) {
+      drawer.classList.add('wide');
+      verCmpPane.classList.remove('hidden');
+      const prevVer = isViewingHistory ? versions[Math.max(0, viewingVersionIdx - 1)] : (versions.length >= 2 ? versions[versions.length - 2] : versions[0]);
+      const oldFiles = prevVer?.files || [];
+      const newFiles = cell.files || [];
+      if (cmpLeftIdx >= oldFiles.length) cmpLeftIdx = 0;
+      if (cmpRightIdx >= newFiles.length) cmpRightIdx = 0;
+      const oldF = oldFiles[cmpLeftIdx] || oldFiles[0];
+      const newF = newFiles[cmpRightIdx] || newFiles[0];
+      const oldUrl = oldF ? (oldF.url || `/api/media?p=${encodeURIComponent(oldF.diskPath || oldF.path || '')}`) : '';
+      const newUrl = newF ? (newF.url || `/api/media?p=${encodeURIComponent(newF.diskPath || newF.path || '')}`) : '';
+      const isVidCmp = trackKey === 'video' || trackKey === 'vfx';
+      if (isVidCmp) {
+        verCmpPane.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-weight:700;color:#60a5fa;">🔀 视频对比：${prevVer?.label || '上一版'} vs V${cell.version} 当前版</span>
+            <div style="display:flex;gap:4px;">
+              <button onclick="syncCmpVideos('play')" class="btn-primary" style="padding:3px 8px;">▶ 同步播放</button>
+              <button onclick="syncCmpVideos('pause')" style="padding:3px 8px;">⏸ 同步暂停</button>
+              <button onclick="alignCmpVideos()" class="btn-warn" style="padding:3px 8px;">🎯 以此处对齐</button>
+              <button onclick="verCompareMode=false;renderDrawer()" style="padding:3px 8px;">✕ 退出对比</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;">旧版：${prevVer?.label || '上一版'}</div><video id="cmpVidOld" src="${oldUrl}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
+            <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：V${cell.version} 当前版</div><video id="cmpVidNew" src="${newUrl}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
+          </div>`;
+      } else {
+        verCmpPane.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-weight:700;color:#60a5fa;">🔀 图片对比：${prevVer?.label || '上一版'} vs V${cell.version} 当前版</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <select onchange="cmpLeftIdx=+this.value;renderDrawer()" style="padding:2px 5px;">${oldFiles.map((f, i) => `<option value="${i}" ${i === cmpLeftIdx ? 'selected' : ''}>旧图 ${i + 1}</option>`).join('')}</select>
+              <select onchange="cmpRightIdx=+this.value;renderDrawer()" style="padding:2px 5px;">${newFiles.map((f, i) => `<option value="${i}" ${i === cmpRightIdx ? 'selected' : ''}>新图 ${i + 1}</option>`).join('')}</select>
+              <button id="btnHoldOldImg" class="btn-warn" style="padding:3px 8px;" onmousedown="document.getElementById('cmpRightImg').src='${oldUrl}'" onmouseup="document.getElementById('cmpRightImg').src='${newUrl}'" onmouseleave="document.getElementById('cmpRightImg').src='${newUrl}'">👁 按住看旧版 / 松开看新版</button>
+              <button onclick="verCompareMode=false;renderDrawer()" style="padding:3px 8px;">✕ 退出对比</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;">旧版：${prevVer?.label || '上一版'} (${oldF?.name || ''})</div><img src="${oldUrl}" style="width:100%;max-height:260px;object-fit:contain;background:#000;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${oldUrl}')" /></div>
+            <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：V${cell.version} (${newF?.name || ''})</div><img id="cmpRightImg" src="${newUrl}" style="width:100%;max-height:260px;object-fit:contain;background:#000;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${newUrl}')" /></div>
+          </div>`;
+      }
+    } else {
+      verCmpPane.classList.add('hidden');
+    }
+  }
+
   const multiBar = document.getElementById('multiImageBar');
-  if (cell.files.length > 0) {
+  const idxCounter = document.getElementById('imgIndexCounter');
+  if (displayFiles.length > 0) {
     multiBar.classList.remove('hidden');
-    multiBar.innerHTML = cell.files.map((f, i) => `<button onclick="activeFileIndex=${i};renderDrawer()" class="${i === activeFileIndex ? 'btn-primary' : ''}">${trackKey === 'image' ? `图 ${i + 1}` : (f.name || `视频 ${i + 1}`)}</button>`).join('');
-  } else multiBar.classList.add('hidden');
+    multiBar.innerHTML = displayFiles.map((f, i) => `<button onclick="activeFileIndex=${i};renderDrawer()" class="${i === activeFileIndex ? 'btn-primary' : ''}">${trackKey === 'image' ? `图 ${i + 1}` : (f.name || `视频 ${i + 1}`)}</button>`).join('');
+    if (idxCounter) { idxCounter.textContent = `${activeFileIndex + 1} / ${displayFiles.length}`; idxCounter.classList.remove('hidden'); }
+  } else {
+    multiBar.classList.add('hidden');
+    if (idxCounter) idxCounter.classList.add('hidden');
+  }
+  document.getElementById('btnPrevImg')?.classList.toggle('hidden', displayFiles.length <= 1 || activeFileIndex <= 0);
+  document.getElementById('btnNextImg')?.classList.toggle('hidden', displayFiles.length <= 1 || activeFileIndex >= displayFiles.length - 1);
 
   const isVidTrack = trackKey === 'video' || trackKey === 'vfx';
-  const curFile = cell.files[activeFileIndex] || cell.files[0] || null;
+  const curFile = displayFiles[activeFileIndex] || displayFiles[0] || null;
   const curFilePath = curFile?.diskPath || curFile?.path || '';
   const curFileUrl = curFile?.url || (curFilePath ? `/api/media?p=${encodeURIComponent(curFilePath)}` : '');
   const revCanvas = document.getElementById('reviewCanvas');
@@ -590,13 +687,21 @@ function renderDrawer() {
       dz.ondrop = (e) => { e.preventDefault(); stagedFiles = Array.from(e.dataTransfer.files); renderDrawer(); };
       document.getElementById('btnClearStaged')?.addEventListener('click', () => { stagedFiles = []; renderDrawer(); });
       document.getElementById('btnDoSubmit').onclick = async () => {
+        const nextVer = (cell.version || 0) + 1;
         let uploadedFiles = [{ name: trackKey === 'image' ? `${shot.id}_1.png` : `${shot.id}.mp4`, strokes: [] }];
+        let histFiles = uploadedFiles;
+        let baselineRec = null;
         if (stagedFiles.length) {
           const fd = new FormData();
           fd.append('shotId', shot.id); fd.append('stageKey', stageKey); fd.append('trackKey', trackKey);
+          fd.append('episode', shot.episode || getActiveEpisode());
+          fd.append('nextVersion', String(nextVer));
           stagedFiles.forEach(f => fd.append('files', f));
           const res = await fetch('/api/upload', { method: 'POST', body: fd }).then(r => r.json());
-          if (res.ok) uploadedFiles = res.files;
+          if (!res.ok) return showToast('上传失败', res.error || '共享盘写入失败，请重试');
+          uploadedFiles = res.files;
+          histFiles = res.historyFiles || res.files;
+          baselineRec = res.baselineRecord || null;
           const localDir = (localStorage.getItem('reelsync_local_img_dir') || '').trim();
           if (trackKey === 'image' && localDir && window.reelDesktop?.saveLocalBackup) {
             const stageLabel = STAGES.find(x => x.key === stageKey)?.label || '初稿';
@@ -609,13 +714,17 @@ function renderDrawer() {
             if (bk?.ok) showToast('本地备份成功', `已同步保存 ${bk.count} 张原图到 ${bk.dir}`);
           }
         }
-        cell.version += 1; cell.status = 'pending'; if (trackKey === 'image') cell.escalatedFromVideo = false;
+        cell.version = nextVer; cell.status = 'pending'; if (trackKey === 'image') cell.escalatedFromVideo = false;
         cell.files = uploadedFiles;
+        if (!Array.isArray(cell.versions)) cell.versions = [];
+        if (baselineRec) cell.versions.push(baselineRec);
+        cell.versions.push({ version: nextVer, label: `V${nextVer}`, time: nowTimeBJ(), user: assignee || currentRole, files: histFiles });
+        viewingVersionIdx = null;
         const note = document.getElementById('dwSubmitNote').value.trim() || `已归档 ${uploadedFiles.map(x => x.name).join(', ')}`;
-        cell.latestComment = `${assignee}：${note}`; cell.latestImages = [];
-        cell.history.push({ time: nowTimeBJ(), user: assignee, action: `提交 v${cell.version}`, comment: note, images: [] });
+        cell.latestComment = `${assignee || currentRole}：${note}`; cell.latestImages = [];
+        cell.history.push({ time: nowTimeBJ(), user: assignee || currentRole, action: `提交 V${cell.version}`, version: cell.version, comment: note, images: [] });
         stagedFiles = [];
-        await pushState({ title: `新审核待办 → ${reviewer}`, body: `${assignee} 提交了 ${shot.id}` });
+        await pushState({ title: `新审核待办 → ${reviewer}`, body: `${assignee || currentRole} 提交了 ${shot.id} (V${cell.version})` });
       };
     }
   } else if (cell.status === 'pending') {
@@ -895,6 +1004,8 @@ function renderManage() {
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
   document.getElementById('cfgImageRoot').value = db.config.imageRoot;
   document.getElementById('cfgLyRoot').value = db.config.lyRoot;
+  const histInp = document.getElementById('cfgHistoryRoot');
+  if (histInp) histInp.value = db.config.historyRoot || '';
   const epEl = document.getElementById('manageActiveEp');
   if (epEl) epEl.textContent = getActiveEpisode();
 
@@ -997,6 +1108,7 @@ document.getElementById('btnSaveConfig').onclick = () => {
   db.config.videoRoot = document.getElementById('cfgVideoRoot').value.trim();
   db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
   db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
+  db.config.historyRoot = (document.getElementById('cfgHistoryRoot')?.value || '').trim();
   db.config.episode = getActiveEpisode();
   pushState({ title: '目录配置已保存', body: `当前集数：${getActiveEpisode()}` });
 };
@@ -1302,3 +1414,100 @@ if (IS_OFFLINE) {
   fetch('/api/state').then(r => r.json()).then(data => { if (!db) { db = data; renderAll(); } }).catch(() => {});
   connectWS();
 }
+
+// ==================== v1.2.0 审片导航、版本对比与意见追踪 ====================
+function stepShot(delta) {
+  if (!selectedTask || !db) return;
+  const list = getEpShots();
+  const idx = list.findIndex(s => s.id === selectedTask.shotId);
+  if (idx < 0) return;
+  const next = list[idx + delta];
+  if (!next) return;
+  selectedTask.shotId = next.id;
+  activeFileIndex = 0; viewingVersionIdx = null; verCompareMode = false;
+  renderDrawer();
+}
+function stepImage(delta) {
+  if (!selectedTask || !db || drawerMode === 'ly') return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  if (!shot) return;
+  const cell = getCell(shot, selectedTask.stageKey, selectedTask.trackKey);
+  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
+  const files = (viewingVersionIdx !== null && versions[viewingVersionIdx]) ? (versions[viewingVersionIdx].files || []) : (cell?.files || []);
+  const next = activeFileIndex + delta;
+  if (next >= 0 && next < files.length) {
+    activeFileIndex = next;
+    renderDrawer();
+  }
+}
+document.getElementById('btnPrevShot')?.addEventListener('click', () => stepShot(-1));
+document.getElementById('btnNextShot')?.addEventListener('click', () => stepShot(1));
+document.getElementById('btnPrevImg')?.addEventListener('click', () => stepImage(-1));
+document.getElementById('btnNextImg')?.addEventListener('click', () => stepImage(1));
+document.getElementById('btnPrevVersion')?.addEventListener('click', () => {
+  if (!selectedTask || !db) return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  const cell = shot ? getCell(shot, selectedTask.stageKey, selectedTask.trackKey) : null;
+  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
+  if (!versions.length) return;
+  if (viewingVersionIdx === null) viewingVersionIdx = Math.max(0, versions.length - 2);
+  else if (viewingVersionIdx > 0) viewingVersionIdx -= 1;
+  activeFileIndex = 0;
+  renderDrawer();
+});
+document.getElementById('btnBackCurVersion')?.addEventListener('click', () => { viewingVersionIdx = null; activeFileIndex = 0; renderDrawer(); });
+document.getElementById('btnCompareVersion')?.addEventListener('click', () => { verCompareMode = !verCompareMode; renderDrawer(); });
+
+document.addEventListener('keydown', (e) => {
+  if (!selectedTask || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); stepShot(-1); }
+  else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); stepShot(1); }
+  else if (!e.altKey && !e.ctrlKey && e.key === 'ArrowLeft') { e.preventDefault(); stepImage(-1); }
+  else if (!e.altKey && !e.ctrlKey && e.key === 'ArrowRight') { e.preventDefault(); stepImage(1); }
+});
+
+window.syncCmpVideos = (action) => {
+  const vOld = document.getElementById('cmpVidOld'), vNew = document.getElementById('cmpVidNew');
+  if (!vOld || !vNew) return;
+  if (action === 'play') {
+    vNew.currentTime = Math.max(0, vOld.currentTime + vidSyncOffset);
+    vOld.play(); vNew.play();
+  } else {
+    vOld.pause(); vNew.pause();
+  }
+};
+window.alignCmpVideos = () => {
+  const vOld = document.getElementById('cmpVidOld'), vNew = document.getElementById('cmpVidNew');
+  if (!vOld || !vNew) return;
+  vidSyncOffset = vNew.currentTime - vOld.currentTime;
+  showToast('已对齐时间点', `新版偏移 ${vidSyncOffset >= 0 ? '+' : ''}${vidSyncOffset.toFixed(2)}s，点击「同步播放」将保持对齐`);
+};
+window.jumpToVersionNote = (ver, tc) => {
+  if (!selectedTask || !db) return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  const cell = shot ? getCell(shot, selectedTask.stageKey, selectedTask.trackKey) : null;
+  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
+  const idx = versions.findIndex(v => v.version === ver);
+  if (idx >= 0) viewingVersionIdx = idx;
+  renderDrawer();
+  if (tc) {
+    const v = document.getElementById('reviewVideo');
+    if (v) setTimeout(() => { v.currentTime = parseFloat(tc) || 0; }, 200);
+  }
+};
+window.jumpToCurrentNote = (tc) => {
+  viewingVersionIdx = null;
+  renderDrawer();
+  if (tc) {
+    const v = document.getElementById('reviewVideo');
+    if (v) setTimeout(() => { v.currentTime = parseFloat(tc) || 0; }, 200);
+  }
+};
+window.resolvePrevNote = async (shotId, sk, tk, idx) => {
+  const shot = db.shots.find(x => x.id === shotId);
+  const cell = shot ? getCell(shot, sk, tk) : null;
+  if (!cell) return;
+  const list = (cell.history || []).filter(h => h.action && (h.action.includes('返修') || h.action.includes('退回') || h.action.includes('意见')) && !h.resolvedInVersion && h.version && h.version < cell.version);
+  if (list[idx]) list[idx].resolvedInVersion = `V${cell.version}`;
+  await pushState({ title: '复核完成', body: `${shotId} 该条旧版意见已标记在 V${cell.version} 解决` });
+};

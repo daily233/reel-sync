@@ -347,9 +347,9 @@ app.post('/api/ly/sync', (req, res) => {
   res.json({ ok: true, synced });
 });
 
-// 上传图片/视频到共享盘（按「集数+镜头号」精确匹配 + 同目录 .part 原子替换兼容 SMB/加密盘）
+// 上传图片/视频到共享盘（按「集数+镜头号」精确匹配 + 同目录 .part 原子替换 + 可选历史版本归档与首次基线捕获）
 app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
-  const { shotId, stageKey, trackKey, episode } = req.body;
+  const { shotId, stageKey, trackKey, episode, nextVersion } = req.body;
   const ep = String(episode || db.config.episode || '').trim();
   const defEp = db.config.episode || 'EP401';
   const shot = db.shots.find(s => s.id === shotId && (s.episode || defEp) === ep) || db.shots.find(s => s.id === shotId);
@@ -360,9 +360,36 @@ app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
   const savedFiles = [];
   const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const partFiles = [];
+  const histRoot = cleanWinPath(db.config.historyRoot || '');
+  const verNum = Number(nextVersion) || 1;
+  let baselineRecord = null;
+  let historyFiles = [];
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
+
+    // 1. 首次覆盖基线捕获：若启用了历史备份目录、当前尚无历史版、且共享盘已有旧文件，先归档为 V0 (导入基线)
+    const cell = trackKey === 'vfx' ? shot.vfx?.[stageKey] : shot.stages?.[stageKey]?.[trackKey];
+    if (histRoot && (!cell?.versions || cell.versions.length === 0)) {
+      const existing = fs.readdirSync(targetDir).filter(f => {
+        const low = f.toLowerCase();
+        const prefix = shot.id.toLowerCase();
+        return trackKey === 'image' ? (low.startsWith(`${prefix}_`) && /\.(png|jpg|jpeg|webp)$/i.test(low)) : (low.startsWith(`${prefix}.`) && /\.(mp4|mov|mkv|avi)$/i.test(low));
+      }).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+      if (existing.length > 0) {
+        const baseDir = path.join(histRoot, ep, shot.id, `${stageKey}_${trackKey}`, 'V0_baseline');
+        fs.mkdirSync(baseDir, { recursive: true });
+        const baseFiles = existing.map((fname, i) => {
+          const dst = path.join(baseDir, fname);
+          fs.copyFileSync(path.join(targetDir, fname), dst);
+          return { uid: `img_${i + 1}`, name: fname, path: dst, diskPath: dst, url: `/api/media?p=${encodeURIComponent(dst)}`, strokes: [] };
+        });
+        fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify({ version: 0, label: 'V0 导入基线', files: baseFiles.map(x => x.name) }, null, 2), 'utf8');
+        baselineRecord = { version: 0, label: 'V0 导入基线', time: nowTimeBJ(), user: '系统基线', files: baseFiles };
+      }
+    }
+
+    // 2. 先写入 .part_ 临时文件，整批写完再替换正式文件
     const staged = uploaded.map((f, idx) => {
       const ext = (path.extname(f.originalname) || (trackKey === 'image' ? '.png' : '.mp4')).toLowerCase();
       const finalName = trackKey === 'image' ? `${shot.id}_${idx + 1}${ext}` : `${shot.id}${ext}`;
@@ -370,8 +397,22 @@ app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
       const fullPath = path.join(targetDir, finalName);
       fs.writeFileSync(partPath, f.buffer);
       partFiles.push(partPath);
-      return { finalName, partPath, fullPath };
+      return { uid: `img_${idx + 1}`, finalName, partPath, fullPath, buffer: f.buffer };
     });
+
+    // 3. 若配置了历史备份目录，先将整批文件归档到独立版本目录 V<n> + manifest.json
+    if (histRoot) {
+      const verDir = path.join(histRoot, ep, shot.id, `${stageKey}_${trackKey}`, `V${verNum}`);
+      fs.mkdirSync(verDir, { recursive: true });
+      historyFiles = staged.map(item => {
+        const hPath = path.join(verDir, item.finalName);
+        fs.writeFileSync(hPath, item.buffer);
+        return { uid: item.uid, name: item.finalName, path: hPath, diskPath: hPath, url: `/api/media?p=${encodeURIComponent(hPath)}`, strokes: [] };
+      });
+      fs.writeFileSync(path.join(verDir, 'manifest.json'), JSON.stringify({ version: verNum, label: `V${verNum}`, time: nowTimeBJ(), files: historyFiles.map(x => x.name) }, null, 2), 'utf8');
+    }
+
+    // 4. 替换共享盘正式文件
     for (const item of staged) {
       try {
         fs.renameSync(item.partPath, item.fullPath);
@@ -380,6 +421,7 @@ app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
         try { fs.unlinkSync(item.partPath); } catch {}
       }
       savedFiles.push({
+        uid: item.uid,
         name: item.finalName,
         path: item.fullPath,
         diskPath: item.fullPath,
@@ -387,7 +429,7 @@ app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
         strokes: []
       });
     }
-    res.json({ ok: true, targetDir, files: savedFiles });
+    res.json({ ok: true, targetDir, files: savedFiles, historyFiles: historyFiles.length ? historyFiles : savedFiles, baselineRecord });
   } catch (err) {
     partFiles.forEach(p => { try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {} });
     res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });

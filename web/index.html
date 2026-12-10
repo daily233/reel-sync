@@ -161,10 +161,11 @@
           <button id="btnSyncLyEpisode" class="btn-primary">🔄 一键同步本集 LY 拍屏</button>
         </div>
       </div>
-      <div class="grid-3">
+      <div class="grid-4">
         <label>🎬 视频总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgVideoRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgVideoRoot')" title="选择文件夹">📂</button></div></label>
         <label>🖼 图片总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgImageRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgImageRoot')" title="选择文件夹">📂</button></div></label>
-        <label>🎞 LY 拍屏总目录（填到 Shot 目录）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgLyRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgLyRoot')" title="选择文件夹">📂</button></div></label>
+        <label>🎞 LY 拍屏总目录（填到 Shot）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgLyRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgLyRoot')" title="选择文件夹">📂</button></div></label>
+        <label>🗂 历史版本备份目录（自选路径）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgHistoryRoot" type="text" placeholder="留空不存历史版" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgHistoryRoot')" title="选择文件夹">📂</button></div></label>
       </div>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding-top:4px;">
         <button id="btnSaveConfig" class="btn-success">保存共享盘目录配置</button>
@@ -229,22 +230,34 @@
   <div id="drawerOverlay" class="overlay hidden" onclick="closeDrawer()"></div>
   <aside id="sideDrawer" class="drawer hidden">
     <div class="drawer-hdr">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button id="btnPrevShot" title="上一个镜头 (Alt+←)" style="padding:2px 6px;">◀</button>
         <strong id="dwShotId" class="mono">SC01_001</strong>
+        <button id="btnNextShot" title="下一个镜头 (Alt+→)" style="padding:2px 6px;">▶</button>
         <span id="dwStageLabel" class="badge b-muted">初稿 · 图片</span>
+        <span id="dwVersionBadge" class="badge b-blue">V1 当前版</span>
         <span id="dwStatusBadge"></span>
       </div>
-      <div style="display:flex;gap:6px;">
-        <button id="btnToggleCompare" class="hidden">🔀 双屏对比 LY</button>
-        <button onclick="closeDrawer()">✕ 关闭</button>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+        <button id="btnPrevVersion" class="hidden" style="padding:3px 7px;">⏮ 上一版</button>
+        <button id="btnBackCurVersion" class="btn-warn hidden" style="padding:3px 7px;">⏭ 回到当前版</button>
+        <button id="btnCompareVersion" class="hidden" style="padding:3px 7px;">🔀 对比上一版</button>
+        <button id="btnToggleCompare" class="hidden" style="padding:3px 7px;">🎞 对比 LY</button>
+        <button onclick="closeDrawer()" style="padding:3px 7px;">✕</button>
       </div>
     </div>
     <div class="drawer-body">
       <div id="dwPathBar" class="mono" style="font-size:11px;color:var(--muted);background:var(--bg);padding:6px 8px;border-radius:6px;border:1px solid var(--border);word-break:break-all;"></div>
+      <div id="dwPrevNotesBox" class="hidden" style="background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.4);border-radius:8px;padding:8px;">
+        <div style="font-weight:700;color:#60a5fa;margin-bottom:4px;">📋 上版待复核意见（追踪修改是否到位）</div>
+        <div id="dwPrevNotesList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
       <div id="dwDeferredBox" class="hidden" style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.4);border-radius:8px;padding:8px;">
         <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">📌 保留问题清单（延后至审片/导审解决）</div>
         <div id="dwDeferredList" style="display:flex;flex-direction:column;gap:4px;"></div>
       </div>
+      <!-- 版本对比双屏区（图片：左旧右新 + 按住看旧版；视频：同步播放 + 以此处对齐） -->
+      <div id="verComparePane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;"></div>
       <div id="visualGrid" class="grid-1" style="display:grid;gap:10px;">
         <div id="lyPane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;justify-content:space-between;font-weight:600;"><span>🎞 LY 拍屏序列帧</span><span id="lyFrameCounter" class="mono" style="color:#60a5fa;">F001</span></div>
@@ -258,7 +271,6 @@
           <div id="lyMarkedList" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
         </div>
         <div id="reviewPane" style="display:flex;flex-direction:column;gap:8px;">
-          <div id="multiImageBar" class="hidden" style="display:flex;gap:6px;overflow-x:auto;"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="reviewCanvasHint" style="font-size:11px;color:var(--muted);">按住鼠标左键可直接画红圈批注</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -269,8 +281,16 @@
               <button id="btnClearDraw">清空批注</button>
             </div>
           </div>
-          <canvas id="reviewCanvas" width="520" height="270" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair;"></canvas>
-          <video id="reviewVideo" controls playsinline class="hidden" style="width:100%;max-height:360px;background:#000;border:1px solid var(--border);border-radius:8px;"></video>
+          <div style="position:relative;">
+            <button id="btnPrevImg" class="hidden" title="上一张 (←)" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);z-index:5;padding:6px 9px;background:rgba(15,18,24,0.75);">◀</button>
+            <canvas id="reviewCanvas" width="520" height="270" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair;"></canvas>
+            <video id="reviewVideo" controls playsinline class="hidden" style="width:100%;max-height:360px;background:#000;border:1px solid var(--border);border-radius:8px;"></video>
+            <button id="btnNextImg" class="hidden" title="下一张 (→)" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);z-index:5;padding:6px 9px;background:rgba(15,18,24,0.75);">▶</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <div id="multiImageBar" class="hidden" style="display:flex;gap:6px;overflow-x:auto;flex:1;"></div>
+            <span id="imgIndexCounter" class="mono hidden" style="font-size:11px;color:var(--muted);white-space:nowrap;">1 / 1</span>
+          </div>
         </div>
       </div>
       <div id="dwActionPanel" class="card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;"></div>
