@@ -347,28 +347,50 @@ app.post('/api/ly/sync', (req, res) => {
   res.json({ ok: true, synced });
 });
 
-// 上传图片/视频到共享盘（自动按镜头号重命名 & 同名覆盖）
+// 上传图片/视频到共享盘（按「集数+镜头号」精确匹配 + 同目录 .part 原子替换兼容 SMB/加密盘）
 app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
-  const { shotId, stageKey, trackKey } = req.body;
-  const shot = db.shots.find(s => s.id === shotId);
-  if (!shot) return res.status(404).json({ error: 'Shot not found' });
+  const { shotId, stageKey, trackKey, episode } = req.body;
+  const ep = String(episode || db.config.episode || '').trim();
+  const defEp = db.config.episode || 'EP401';
+  const shot = db.shots.find(s => s.id === shotId && (s.episode || defEp) === ep) || db.shots.find(s => s.id === shotId);
+  if (!shot) return res.status(404).json({ ok: false, error: 'Shot not found' });
 
-  const targetDir = buildArchiveDir(shot, stageKey, trackKey);
+  const targetDir = buildArchiveDir(shot, stageKey, trackKey, ep);
   const uploaded = req.files || [];
   const savedFiles = [];
+  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const partFiles = [];
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
-    uploaded.forEach((f, idx) => {
+    const staged = uploaded.map((f, idx) => {
       const ext = (path.extname(f.originalname) || (trackKey === 'image' ? '.png' : '.mp4')).toLowerCase();
       const finalName = trackKey === 'image' ? `${shot.id}_${idx + 1}${ext}` : `${shot.id}${ext}`;
+      const partPath = path.join(targetDir, `${finalName}.part_${stamp}`);
       const fullPath = path.join(targetDir, finalName);
-      fs.writeFileSync(fullPath, f.buffer); // 同名直接覆盖，不递增
-      savedFiles.push({ name: finalName, path: fullPath, url: `/api/media?p=${encodeURIComponent(fullPath)}`, strokes: [] });
+      fs.writeFileSync(partPath, f.buffer);
+      partFiles.push(partPath);
+      return { finalName, partPath, fullPath };
     });
+    for (const item of staged) {
+      try {
+        fs.renameSync(item.partPath, item.fullPath);
+      } catch {
+        fs.copyFileSync(item.partPath, item.fullPath);
+        try { fs.unlinkSync(item.partPath); } catch {}
+      }
+      savedFiles.push({
+        name: item.finalName,
+        path: item.fullPath,
+        diskPath: item.fullPath,
+        url: `/api/media?p=${encodeURIComponent(item.fullPath)}`,
+        strokes: []
+      });
+    }
     res.json({ ok: true, targetDir, files: savedFiles });
   } catch (err) {
-    res.status(500).json({ error: `写入共享盘失败: ${err.message}` });
+    partFiles.forEach(p => { try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {} });
+    res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });
   }
 });
 
