@@ -72,14 +72,17 @@ function defaultState() {
       vfx: addDaysBJ(2),
       video: addDaysBJ(4)
     },
-    members: {
-      imgMakers: ['张三', '王五'],
-      vidMakers: ['李四', '赵六'],
-      admins: ['图片审核人（阿明）', '视频审核人（老陈）']
-    },
+    users: [
+      { id: 'u1', name: '阿明', phone: '13800000001', password: '123456', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } },
+      { id: 'u2', name: '老陈', phone: '13800000002', password: '123456', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } },
+      { id: 'u3', name: '张三', phone: '13800000003', password: '123456', perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } },
+      { id: 'u4', name: '王五', phone: '13800000004', password: '123456', perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } },
+      { id: 'u5', name: '李四', phone: '13800000005', password: '123456', perms: { all: false, imgMake: false, imgReview: false, vidMake: true, vidReview: false, manage: false } },
+      { id: 'u6', name: '赵六', phone: '13800000006', password: '123456', perms: { all: false, imgMake: false, imgReview: false, vidMake: true, vidReview: false, manage: false } }
+    ],
     reviewers: {
-      imgReviewer: '图片审核人（阿明）',
-      vidReviewer: '视频审核人（老陈）'
+      imgReviewer: '阿明',
+      vidReviewer: '老陈'
     },
     shots: [
       {
