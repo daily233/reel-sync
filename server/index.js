@@ -356,10 +356,8 @@ app.get('/api/check-update', async (_req, res) => {
     const latestTag = (latest?.tag_name || '').replace(/^v/i, '');
     const hasUpdate = Boolean(latestTag && latestTag !== currentVersion);
     const assets = Array.isArray(latest?.assets) ? latest.assets : [];
-    const roleTag = mode === 'client' ? 'client' : 'host';
     const matched =
-      assets.find(a => a.name.toLowerCase().includes(roleTag) && a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ||
-      assets.find(a => a.name.toLowerCase().includes(roleTag) && a.name.toLowerCase().endsWith('.exe')) ||
+      assets.find(a => a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ||
       assets.find(a => a.name.toLowerCase().endsWith('.exe'));
     res.json({
       ok: true,
@@ -383,18 +381,22 @@ app.get('/api/info', (_req, res) => {
 
 function getLanIp() {
   const nets = os.networkInterfaces();
-  const virtualRe = /vethernet|vmware|virtualbox|vbox|wsl|hyper-v|docker|tap|tun|clash|mihomo|vpn|zerotier|tailscale|loopback|utun|meta/i;
+  const virtualRe = /vethernet|vmware|vmnet|virtual|vbox|wsl|hyper-v|docker|tap|tun|clash|mihomo|vpn|zerotier|tailscale|loopback|utun|meta|sangfor|easyconnect|wireguard|radmin|npcap|本地连接\*/i;
+  const physicalRe = /^(以太网|ethernet|wlan|wi-fi|wifi|en\d+|eth\d+)/i;
   const candidates = [];
   for (const [name, list] of Object.entries(nets)) {
     const isVirt = virtualRe.test(name);
+    const isPhys = physicalRe.test(name);
     for (const net of list || []) {
       if (net.family === 'IPv4' && !net.internal && !net.address.startsWith('169.254.')) {
         let score = 0;
-        if (!isVirt) score += 100;
-        if (net.address.startsWith('192.168.')) score += 50;
+        if (isPhys) score += 150;
+        if (!isVirt) score += 100; else score -= 200;
+        if (net.address.startsWith('192.168.')) score += 60;
         else if (net.address.startsWith('10.')) score += 30;
         else if (/^172\.(1[6-9]|2\d|3[01])\./.test(net.address)) score += 20;
-        if (net.address.startsWith('198.18.')) score -= 200; // Clash/VPN fake-ip
+        if (net.address.startsWith('198.18.')) score -= 300;
+        if (net.address.endsWith('.1')) score -= 40;
         candidates.push({ address: net.address, score });
       }
     }
