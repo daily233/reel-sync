@@ -259,15 +259,26 @@
       <!-- 版本对比双屏区（图片：左旧右新 + 按住看旧版；视频：同步播放 + 以此处对齐） -->
       <div id="verComparePane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;"></div>
       <div id="visualGrid" class="grid-1" style="display:grid;gap:10px;">
-        <div id="lyPane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;justify-content:space-between;font-weight:600;"><span>🎞 LY 拍屏序列帧</span><span id="lyFrameCounter" class="mono" style="color:#60a5fa;">F001</span></div>
+        <div id="lyPane" class="hidden card" style="background:var(--bg);padding:6px;display:flex;flex-direction:column;gap:6px;">
           <div id="lyFixFlowBox" class="hidden"></div>
-          <canvas id="lyCanvas" width="460" height="240" style="width:100%;border-radius:6px;border:1px solid var(--border);cursor:grab;" draggable="true"></canvas>
-          <div style="display:flex;justify-content:space-between;gap:6px;">
-            <div style="display:flex;gap:4px;"><button id="btnLyPlay" class="btn-primary">▶ 播放</button><button id="btnLyPrev">◀</button><button id="btnLyNext">▶</button></div>
-            <button id="btnMarkLyFrame" class="btn-warn">📌 标记当前帧</button>
+          <div style="position:relative;border-radius:6px;overflow:hidden;border:1px solid var(--border);background:#000;">
+            <canvas id="lyCanvas" width="640" height="360" style="width:100%;display:block;cursor:grab;" draggable="true"></canvas>
+            <div style="position:absolute;left:0;right:0;bottom:0;background:linear-gradient(transparent,rgba(0,0,0,0.88));padding:14px 10px 6px;display:flex;flex-direction:column;gap:4px;">
+              <input id="lyScrubber" type="range" min="1" max="48" value="1" style="width:100%;margin:0;padding:0;height:4px;cursor:pointer;" />
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button id="btnLyPlay" class="btn-primary" style="padding:2px 8px;font-size:11px;">▶</button>
+                  <button id="btnLyPrev" style="padding:2px 6px;font-size:11px;background:rgba(30,37,48,0.85);">◀</button>
+                  <button id="btnLyNext" style="padding:2px 6px;font-size:11px;background:rgba(30,37,48,0.85);">▶</button>
+                  <span id="lyFrameCounter" class="mono" style="font-size:11px;color:#e2e8f0;margin-left:4px;">F001</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <button id="btnMarkLyFrame" class="btn-warn" title="标记当前帧" style="padding:2px 6px;font-size:11px;">📌</button>
+                  <button id="btnLyFullscreen" title="全屏放大" style="padding:2px 7px;font-size:12px;background:rgba(30,37,48,0.85);">⛶</button>
+                </div>
+              </div>
+            </div>
           </div>
-          <input id="lyScrubber" type="range" min="1" max="48" value="1" />
           <div id="lyMarkedList" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
         </div>
         <div id="reviewPane" style="display:flex;flex-direction:column;gap:8px;">

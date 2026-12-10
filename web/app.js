@@ -407,10 +407,10 @@ window.toggleVfx = (id) => { if (!isAdmin()) return; const s = db.shots.find(x =
 const lyCanvas = document.getElementById('lyCanvas'), lyCtx = lyCanvas.getContext('2d');
 function drawLyCanvas(shot) {
   if (!shot) return;
-  lyCtx.clearRect(0, 0, 460, 240); lyCtx.fillStyle = '#111827'; lyCtx.fillRect(0, 0, 460, 240);
+  lyCtx.clearRect(0, 0, 460, 240); lyCtx.fillStyle = '#111827'; lyCtx.fillRect(0, 0, 640, 360);
   const f = lyFrame, frames = shot.ly.frames || [];
   if (frames[f - 1]) {
-    const img = new Image(); img.onload = () => { lyCtx.drawImage(img, 0, 0, 460, 240); }; img.src = `/api/media?p=${encodeURIComponent(frames[f - 1])}`;
+    const img = new Image(); img.onload = () => { lyCtx.drawImage(img, 0, 0, 640, 360); }; img.src = `/api/media?p=${encodeURIComponent(frames[f - 1])}`;
   } else {
     const t = (f - 1) / Math.max(1, (shot.ly.totalFrames || 48) - 1);
     lyCtx.fillStyle = '#3b82f6'; lyCtx.beginPath(); lyCtx.arc(80 + t * 300, 120, 24, 0, Math.PI * 2); lyCtx.fill();
@@ -1625,4 +1625,14 @@ document.getElementById('btnCtxSetVfxOff')?.addEventListener('click', () => {
   db.shots.forEach(s => { if (set.has(s.id)) s.hasVfx = false; });
   document.getElementById('shotContextMenu')?.classList.add('hidden');
   pushState({ title: '批量取消特效', body: '已取消 ' + set.size + ' 个镜头的特效标记' });
+});
+
+document.getElementById('btnLyFullscreen')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!selectedTask || !db) return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  const framePath = shot?.ly?.frames?.[lyFrame - 1];
+  const src = framePath ? '/api/media?p=' + encodeURIComponent(framePath) : lyCanvas.toDataURL();
+  document.getElementById('clickImgEl').src = src;
+  document.getElementById('clickImgModal').classList.remove('hidden');
 });
