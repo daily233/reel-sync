@@ -383,12 +383,24 @@ app.get('/api/info', (_req, res) => {
 
 function getLanIp() {
   const nets = os.networkInterfaces();
-  for (const list of Object.values(nets)) {
+  const virtualRe = /vethernet|vmware|virtualbox|vbox|wsl|hyper-v|docker|tap|tun|clash|mihomo|vpn|zerotier|tailscale|loopback|utun|meta/i;
+  const candidates = [];
+  for (const [name, list] of Object.entries(nets)) {
+    const isVirt = virtualRe.test(name);
     for (const net of list || []) {
-      if (net.family === 'IPv4' && !net.internal) return net.address;
+      if (net.family === 'IPv4' && !net.internal && !net.address.startsWith('169.254.')) {
+        let score = 0;
+        if (!isVirt) score += 100;
+        if (net.address.startsWith('192.168.')) score += 50;
+        else if (net.address.startsWith('10.')) score += 30;
+        else if (/^172\.(1[6-9]|2\d|3[01])\./.test(net.address)) score += 20;
+        if (net.address.startsWith('198.18.')) score -= 200; // Clash/VPN fake-ip
+        candidates.push({ address: net.address, score });
+      }
     }
   }
-  return '127.0.0.1';
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0]?.address || '127.0.0.1';
 }
 
 server.listen(PORT, '0.0.0.0', () => {
