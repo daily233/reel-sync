@@ -75,8 +75,25 @@ function showToast(title, body) {
 }
 
 // ==================== 3. 权限与状态辅助 ====================
+function getUsers() {
+  return (db && Array.isArray(db.users)) ? db.users : [];
+}
+function getCurrentUser() {
+  return getUsers().find(u => u.name === currentRole && u.status !== 'pending') || null;
+}
+function hasPerm(permKey) {
+  const u = getCurrentUser();
+  if (!u || !u.perms) return false;
+  return Boolean(u.perms.all || u.perms[permKey]);
+}
 function isAdmin() {
-  return db && (db.members.admins.includes(currentRole) || currentRole === db.reviewers.imgReviewer || currentRole === db.reviewers.vidReviewer);
+  return hasPerm('all') || hasPerm('manage') || hasPerm('imgReview') || hasPerm('vidReview');
+}
+function getImgMakers() {
+  return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.imgMake)).map(u => u.name);
+}
+function getVidMakers() {
+  return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.vidMake)).map(u => u.name);
 }
 function getReviewer(tk) { return tk === 'image' ? db.reviewers.imgReviewer : db.reviewers.vidReviewer; }
 function getAssignee(shot, tk) { return tk === 'image' ? shot.imgAssignee : (tk === 'vfx' ? (shot.vfxAssignee || shot.vidAssignee) : shot.vidAssignee); }
@@ -811,6 +828,9 @@ async function doLogin(silent = false) {
   localStorage.setItem('reelsync_role', currentRole);
   if (remember) localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
   else localStorage.removeItem('reelsync_auth');
+  if (!db) {
+    try { db = await fetch('/api/state').then(x => x.json()); } catch {}
+  }
   document.getElementById('loginModal').classList.add('hidden');
   renderAll();
 }
@@ -930,4 +950,5 @@ fetch('/api/info').then(r => r.json()).then(info => {
   }
 }).catch(() => {});
 
+fetch('/api/state').then(r => r.json()).then(data => { if (!db) { db = data; renderAll(); } }).catch(() => {});
 connectWS();
