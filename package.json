@@ -6,7 +6,7 @@
   "scripts": {
     "server": "node server/index.js",
     "desktop": "electron .",
-    "build:win": "electron-builder --win"
+    "build:win": "electron-builder --win --publish never"
   },
   "dependencies": {
     "express": "^4.21.2",
