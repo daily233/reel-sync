@@ -24,7 +24,7 @@
       <span id="currentUserLabel" class="badge b-blue">👤 未登录</span>
       <button id="btnGearMenu" title="设置与更多" style="padding:4px 9px;font-size:14px;">⚙ <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
       <div id="gearDropdown" class="ctx-menu hidden" style="right:0;top:36px;min-width:140px;display:flex;flex-direction:column;gap:2px;">
-        <button id="btnViewManage" style="width:100%;text-align:left;border:none;background:transparent;">⚙ 设置</button>
+        <button id="btnViewManage" style="width:100%;text-align:left;border:none;background:transparent;">⚙ 管理</button>
         <button id="btnCheckUpdate" style="width:100%;text-align:left;border:none;background:transparent;">🔄 检测更新</button>
         <button id="btnLogout" style="width:100%;text-align:left;border:none;background:transparent;color:#f87171;">🚪 退出登录</button>
       </div>
@@ -91,45 +91,47 @@
       <div id="epShowBar" class="hidden" style="display:flex;align-items:center;gap:8px;">
         <button id="btnShowEpSidebar" class="btn-primary" style="padding:4px 10px;">📺 展开集数栏</button>
       </div>
-      <!-- 顶部三格全局北京时间周期 -->
+      <!-- 顶部三格北京时间周期 -->
       <div class="grid-3">
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div><div style="font-weight:600;color:#60a5fa;">🖼 图片周期（全员一致）</div><div id="dueMetaImage" style="font-size:11px;margin-top:2px;"></div></div>
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
+          <div><div style="font-weight:600;color:#60a5fa;">🖼 图片周期</div><div id="dueMetaImage" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateImage" type="date" class="mono" />
         </div>
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div><div style="font-weight:600;color:#fbbf24;">✨ 特效周期（全员一致）</div><div id="dueMetaVfx" style="font-size:11px;margin-top:2px;"></div></div>
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
+          <div><div style="font-weight:600;color:#fbbf24;">✨ 特效周期</div><div id="dueMetaVfx" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateVfx" type="date" class="mono" />
         </div>
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div><div style="font-weight:600;color:#c084fc;">🎬 混制周期（全员一致）</div><div id="dueMetaVideo" style="font-size:11px;margin-top:2px;"></div></div>
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
+          <div><div style="font-weight:600;color:#c084fc;">🎬 混制周期</div><div id="dueMetaVideo" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateVideo" type="date" class="mono" />
         </div>
       </div>
 
-      <!-- Excel 快捷提示条 + 手动新增镜头 -->
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);padding:0 4px;">
-        <span>💡 当前集数：<b id="currentEpTitle" class="mono" style="color:#60a5fa;">EP401</b> ｜ 最高权限支持 Excel 多选 <b>Ctrl+C / Ctrl+V</b> 及镜头号<b>右键多选删除</b>；组员格子已锁定。</span>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span id="selectionStatus" class="mono" style="color:#60a5fa;"></span>
+      <!-- 当前集数 + 自动前缀新增镜头 -->
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:2px 4px;">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <b id="currentEpTitle" class="mono" style="font-size:20px;color:#60a5fa;letter-spacing:0.5px;">EP401</b>
           <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:4px;">
-            <input id="manualShotId" type="text" placeholder="输入镜头号如 SC01_001" class="mono" style="width:165px;padding:4px 8px;" />
-            <button id="btnManualAddShot" class="btn-primary">+ 新增镜头</button>
+            <input id="shotPrefix" type="text" value="LQ" title="项目前缀" class="mono" style="width:46px;padding:4px 6px;text-align:center;" />
+            <span id="shotPrefixPreview" class="mono" style="font-size:12px;color:var(--muted);">_EP401_SC</span>
+            <input id="manualShotId" type="text" placeholder="数字如 001" class="mono" style="width:92px;padding:4px 7px;" />
+            <button id="btnManualAddShot" class="btn-primary" style="padding:4px 10px;">+ 新增镜头</button>
           </div>
         </div>
+        <span id="selectionStatus" class="mono" style="font-size:12px;color:#60a5fa;"></span>
       </div>
 
-      <!-- 主页全局分配表 -->
+      <!-- 主页全局分配表（点击列标题弹出勾选筛选，无多余下拉框） -->
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th style="width:150px;">镜头号 · 特效 · 备注<div style="margin-top:4px;"><select id="colFilterVfx" style="width:100%;"><option value="">全部</option><option value="yes">仅特效</option><option value="no">非特效</option></select></div></th>
-              <th style="width:140px;">🎞 LY 拍屏<div style="margin-top:4px;"><select id="colFilterLy" style="width:100%;"><option value="">全部</option><option value="fix">需返修/待确认</option></select></div></th>
-              <th class="col-maker" style="color:#60a5fa;">🖼 图片制作<div style="margin-top:4px;"><select id="colFilterImgMaker" style="width:100%;"></select></div></th>
-              <th style="min-width:230px;color:#60a5fa;">🖼 图片审核 & 最新意见<div style="margin-top:4px;"><select id="colFilterImgComment" style="width:100%;"><option value="">全部</option><option value="has">有意见</option><option value="none">无意见</option><option value="unapproved">未通过</option><option value="rework">返修/退回</option></select></div></th>
-              <th class="col-maker" style="color:#c084fc;">🎬 视频制作<div style="margin-top:4px;"><select id="colFilterVidMaker" style="width:100%;"></select></div></th>
-              <th style="min-width:240px;color:#c084fc;">🎬 视频审核（含特效）<div style="margin-top:4px;"><select id="colFilterVidComment" style="width:100%;"><option value="">全部</option><option value="has">有意见</option><option value="none">无意见</option><option value="unapproved">未通过</option></select></div></th>
+              <th style="width:155px;cursor:pointer;" onclick="openColFilter(event,'vfx')">镜头号 <span id="fBadge_vfx" class="badge b-amber hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="width:140px;cursor:pointer;" onclick="openColFilter(event,'ly')">🎞 LY 拍屏 <span id="fBadge_ly" class="badge b-amber hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th class="col-maker" style="color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgMaker')">🖼 图片制作 <span id="fBadge_imgMaker" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="min-width:230px;color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgComment')">🖼 图片审核 <span id="fBadge_imgComment" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th class="col-maker" style="color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidMaker')">🎬 视频制作 <span id="fBadge_vidMaker" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="min-width:240px;color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidComment')">🎬 视频审核 <span id="fBadge_vidComment" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
             </tr>
           </thead>
           <tbody id="masterTableBody"></tbody>
@@ -247,7 +249,7 @@
       </div>
     </div>
     <div class="drawer-body">
-      <div id="dwPathBar" class="mono" style="font-size:11px;color:var(--muted);background:var(--bg);padding:6px 8px;border-radius:6px;border:1px solid var(--border);word-break:break-all;"></div>
+      <div id="dwPathBar" class="hidden"></div>
       <div id="dwPrevNotesBox" class="hidden" style="background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.4);border-radius:8px;padding:8px;">
         <div style="font-weight:700;color:#60a5fa;margin-bottom:4px;">📋 上版待复核意见（追踪修改是否到位）</div>
         <div id="dwPrevNotesList" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -335,6 +337,10 @@
       </div>
     </div>
   </div>
+
+  <!-- 表头点击勾选筛选浮层 & 制作人双击/右键选择浮层 -->
+  <div id="colFilterPopover" class="ctx-menu hidden" style="min-width:170px;max-height:300px;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px;" onclick="event.stopPropagation()"></div>
+  <div id="makerPickerMenu" class="ctx-menu hidden" style="min-width:130px;max-height:260px;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:2px;" onclick="event.stopPropagation()"></div>
 
   <!-- 悬停放大 & 全屏点击放大 & Toast -->
   <div id="hoverImgPreview" class="hover-preview hidden"><img id="hoverImgEl" src="" /></div>

@@ -227,7 +227,7 @@ function renderEpisodeSidebar() {
   const cntEl = document.getElementById('epCountBadge');
   if (cntEl) cntEl.textContent = `${eps.length} 集`;
   const titleEl = document.getElementById('currentEpTitle');
-  if (titleEl) titleEl.textContent = cur;
+  if (titleEl) titleEl.textContent = cur; const pfxPrev = document.getElementById('shotPrefixPreview'); if (pfxPrev) pfxPrev.textContent = '_' + cur + '_SC';
   const addWrap = document.getElementById('epAddWrap');
   if (addWrap) addWrap.classList.toggle('hidden', !admin);
   const listEl = document.getElementById('epSidebarList');
@@ -269,7 +269,7 @@ function renderFilterCounts() {
   const lyFix = epShots.filter(s => s.ly.animFixState !== 'none').length;
   const vfxYes = epShots.filter(s => s.hasVfx).length;
   const setOpts = (id, list) => {
-    const sel = document.getElementById(id), cur = sel.value;
+    const sel = document.getElementById(id); if (!sel) return; const cur = sel.value;
     sel.innerHTML = list.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('');
   };
   setOpts('colFilterLy', [['', `全部 (${total})`], ['fix', `需返修/待确认 (${lyFix})`]]);
@@ -300,6 +300,11 @@ function renderMasterTable() {
   const optHtml = (arr, sel) => `<option value="" ${!sel ? 'selected' : ''}>未分配</option>` + arr.map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
 
   const list = getEpShots().filter(shot => {
+    if (colExcluded.vfx.has(shot.hasVfx ? 'yes' : 'no')) return false;
+    if (colExcluded.ly.has(shot.ly.animFixState !== 'none' ? 'fix' : 'ok')) return false;
+    if (colExcluded.imgMaker.has(shot.imgAssignee || '')) return false;
+    const vmVal = (shot.hasVfx && getActiveVfxKey(shot) !== 'done') ? (shot.vfxAssignee || shot.vidAssignee || '') : (shot.vidAssignee || '');
+    if (colExcluded.vidMaker.has(vmVal)) return false;
     const ak = getActiveStageKey(shot);
     if (filters.ly === 'fix' && shot.ly.animFixState === 'none') return false;
     if (filters.vfx === 'yes' && !shot.hasVfx) return false;
@@ -334,8 +339,8 @@ function renderMasterTable() {
     const vfxDiff = vfxDone && shot.vfxAssignee && shot.vfxAssignee !== shot.vidAssignee;
 
     const vidMakerCell = vfxInProg
-      ? `<div style="color:#fbbf24;font-size:11px;margin-bottom:4px;">✨ 特效制作中</div>${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','vfxAssignee',this.value)" style="width:100%;">${optHtml(getVidMakers(), getAssignee(shot, 'vfx'))}</select>` : getAssignee(shot, 'vfx')}`
-      : `<div>${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','vidAssignee',this.value)" style="width:100%;">${optHtml(getVidMakers(), shot.vidAssignee)}</select>` : shot.vidAssignee}${vfxSame ? '<div style="margin-top:4px;"><span class="badge b-amber">✨ 本人兼特效</span></div>' : ''}${vfxDiff ? `<div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border);color:#fbbf24;font-size:11px;">✨ 特效：${shot.vfxAssignee}</div>` : ''}</div>`;
+      ? `<div style="min-height:22px;" ondblclick="openMakerPicker(event,'${shot.id}','vfxAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','vfxAssignee')"><div style="color:#fbbf24;font-size:10px;">✨特效</div>${getAssignee(shot, 'vfx') || ''}</div>`
+      : `<div style="min-height:22px;" ondblclick="openMakerPicker(event,'${shot.id}','vidAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','vidAssignee')">${shot.vidAssignee || ''}${vfxSame ? '<div style="margin-top:2px;"><span class="badge b-amber" style="font-size:10px;padding:1px 5px;">✨兼特效</span></div>' : ''}${vfxDiff ? `<div style="margin-top:2px;color:#fbbf24;font-size:10px;">✨${shot.vfxAssignee}</div>` : ''}</div>`;
 
     const renderSub = (tk) => {
       if (ak === 'done') return `<div style="text-align:center;color:#34d399;padding:8px;">✅ 导审通过</div>`;
@@ -374,7 +379,7 @@ function renderMasterTable() {
       </td>
       <td><div class="sub-card ${lyCls}" onclick="openLyDrawer('${shot.id}')"><div style="display:flex;justify-content:space-between;"><span>📁 ${shot.ly.folder}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
       <td data-col="imgAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'imgAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('imgAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
-        ${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','imgAssignee',this.value)" style="width:100%;">${optHtml(getImgMakers(), shot.imgAssignee)}</select>` : (shot.imgAssignee || '<span style="color:var(--muted);">未分配</span>')}
+        <div style="min-height:22px;" ondblclick="openMakerPicker(event,'${shot.id}','imgAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','imgAssignee')">${shot.imgAssignee || ''}</div>
       </td>
       <td>${renderSub('image')}</td>
       <td data-col="vidAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vidAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('vidAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
@@ -1246,7 +1251,10 @@ document.getElementById('btnSaveLocalDir')?.addEventListener('click', () => {
 function manualAddShot() {
   if (!isAdmin()) return;
   const inp = document.getElementById('manualShotId');
-  const id = (inp?.value || '').trim();
+  let rawId = (inp?.value || '').trim();
+  const pfx = (document.getElementById('shotPrefix')?.value || 'LQ').trim();
+  if (pfx) localStorage.setItem('reelsync_shot_prefix', pfx);
+  const id = /^\d+$/.test(rawId) ? `${pfx ? pfx + '_' : ''}${getActiveEpisode()}_SC${rawId.padStart(3, '0')}` : rawId;
   if (!id) return showToast('请输入镜头号', '例如 SC01_001');
   if (getEpShots().some(s => s.id === id)) return showToast('镜头已存在', `${getActiveEpisode()} 中已有 ${id}`);
   db.shots.push({
@@ -1268,7 +1276,7 @@ document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if
 });
 ['Ly', 'Vfx', 'ImgMaker', 'ImgComment', 'VidMaker', 'VidComment'].forEach(k => {
   const fk = k.charAt(0).toLowerCase() + k.slice(1);
-  document.getElementById(`colFilter${k}`).onchange = (e) => { filters[fk] = e.target.value; renderMasterTable(); };
+  const _cf = document.getElementById(`colFilter${k}`); if (_cf) _cf.onchange = (e) => { filters[fk] = e.target.value; renderMasterTable(); };
 });
 
 function renderAll() {
@@ -1635,4 +1643,66 @@ document.getElementById('btnLyFullscreen')?.addEventListener('click', (e) => {
   const src = framePath ? '/api/media?p=' + encodeURIComponent(framePath) : lyCanvas.toDataURL();
   document.getElementById('clickImgEl').src = src;
   document.getElementById('clickImgModal').classList.remove('hidden');
+});
+
+// ==================== v1.4.0 点击表头多选勾选筛选 + 双击/右键选人 + 前缀记忆 ====================
+const _pfxInp = document.getElementById('shotPrefix');
+if (_pfxInp) {
+  const savedPfx = localStorage.getItem('reelsync_shot_prefix');
+  if (savedPfx) _pfxInp.value = savedPfx;
+}
+const colExcluded = { vfx: new Set(), ly: new Set(), imgMaker: new Set(), imgComment: new Set(), vidMaker: new Set(), vidComment: new Set() };
+function getColOptions(col) {
+  if (col === 'vfx') return [['yes', '✨ 含特效'], ['no', '普通镜头']];
+  if (col === 'ly') return [['fix', '需返修/待确认'], ['ok', '正常']];
+  if (col === 'imgMaker') return [['', '未分配'], ...getImgMakers().map(u => [u, u])];
+  if (col === 'vidMaker') return [['', '未分配'], ...getVidMakers().map(u => [u, u])];
+  if (col === 'imgComment' || col === 'vidComment') return [['has', '有意见'], ['none', '无意见'], ['approved', '已通过'], ['unapproved', '未通过']];
+  return [];
+}
+window.openColFilter = (e, col) => {
+  e.stopPropagation();
+  const pop = document.getElementById('colFilterPopover');
+  if (!pop) return;
+  const opts = getColOptions(col);
+  const ex = colExcluded[col];
+  pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:4px;font-size:11px;">
+    <button onclick="colExcluded['${col}'].clear();updateFilterBadges();renderMasterTable();openColFilter(event,'${col}')" style="padding:2px 6px;">全选</button>
+    <button onclick="document.getElementById('colFilterPopover').classList.add('hidden')" style="padding:2px 6px;">完成</button>
+  </div>` + opts.map(([val, label]) => `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" ${!ex.has(val) ? 'checked' : ''} onchange="toggleColFilterOpt('${col}','${val}',this.checked)" /><span>${label}</span></label>`).join('');
+  pop.style.left = Math.min(e.clientX, window.innerWidth - 190) + 'px';
+  pop.style.top = Math.min(e.clientY + 8, window.innerHeight - 260) + 'px';
+  pop.classList.remove('hidden');
+};
+window.toggleColFilterOpt = (col, val, checked) => {
+  if (checked) colExcluded[col].delete(val);
+  else colExcluded[col].add(val);
+  updateFilterBadges();
+  renderMasterTable();
+};
+function updateFilterBadges() {
+  Object.keys(colExcluded).forEach(col => {
+    const b = document.getElementById('fBadge_' + col);
+    if (b) b.classList.toggle('hidden', colExcluded[col].size === 0);
+  });
+}
+window.openMakerPicker = (e, shotId, field) => {
+  if (!isAdmin()) return;
+  e.preventDefault(); e.stopPropagation();
+  const menu = document.getElementById('makerPickerMenu');
+  if (!menu) return;
+  const list = field === 'imgAssignee' ? getImgMakers() : getVidMakers();
+  menu.innerHTML = `<button onclick="pickMaker('${shotId}','${field}','')" style="width:100%;text-align:left;border:none;background:transparent;color:var(--muted);">（清空）</button>` +
+    list.map(u => `<button onclick="pickMaker('${shotId}','${field}','${u}')" style="width:100%;text-align:left;border:none;background:transparent;">👤 ${u}</button>`).join('');
+  menu.style.left = Math.min(e.clientX, window.innerWidth - 150) + 'px';
+  menu.style.top = Math.min(e.clientY, window.innerHeight - 220) + 'px';
+  menu.classList.remove('hidden');
+};
+window.pickMaker = (shotId, field, val) => {
+  updateField(shotId, field, val);
+  document.getElementById('makerPickerMenu')?.classList.add('hidden');
+};
+document.addEventListener('click', () => {
+  document.getElementById('colFilterPopover')?.classList.add('hidden');
+  document.getElementById('makerPickerMenu')?.classList.add('hidden');
 });
