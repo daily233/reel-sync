@@ -382,15 +382,23 @@ function renderMasterTable() {
     </tr>`;
   }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
 }
+let _editingNoteShotId = null;
 window.editShotNote = (id) => {
   if (!isAdmin()) return;
   const s = db.shots.find(x => x.id === id);
   if (!s) return;
-  const next = prompt(`编辑镜头 ${id} 备注（留空清除）：`, s.note || '');
-  if (next === null) return;
-  s.note = next.trim();
-  pushState();
+  _editingNoteShotId = id;
+  document.getElementById('noteModalTitle').textContent = '📝 编辑备注 · ' + id;
+  const inp = document.getElementById('noteModalInput');
+  inp.value = s.note || '';
+  document.getElementById('noteModal').classList.remove('hidden');
+  setTimeout(() => inp.focus(), 50);
 };
+document.getElementById('btnSaveNoteModal')?.addEventListener('click', () => {
+  const s = db.shots.find(x => x.id === _editingNoteShotId);
+  if (s) { s.note = (document.getElementById('noteModalInput')?.value || '').trim(); pushState(); }
+  document.getElementById('noteModal')?.classList.add('hidden');
+});
 
 window.updateField = (id, f, v) => { if (!isAdmin()) return; db.shots.find(x => x.id === id)[f] = v; pushState(); };
 window.toggleVfx = (id) => { if (!isAdmin()) return; const s = db.shots.find(x => x.id === id); s.hasVfx = !s.hasVfx; pushState(); };
@@ -698,7 +706,7 @@ function renderDrawer() {
   const panel = document.getElementById('dwActionPanel');
   if (cell.status === 'todo' || cell.status === 'rework') {
     panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${assignee || '制作人'} 或审核人可上传</div>` : `
-      <div id="dropZone" class="dropzone">📂 拖拽${trackKey === 'image' ? '多张图片' : '视频文件'}到这里（自动重命名归档至共享盘）<input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><div style="margin-top:4px;color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件：${stagedFiles.map(f => f.name).join(', ')}` : ''}</div></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;"><span style="font-size:11px;color:var(--muted);">直接拖文件到上方预览区，或 <a href="#" id="dropZone" style="color:#60a5fa;">点击选文件</a></span><input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><span style="color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件` : ""}</span></div></div>
       ${stagedFiles.length ? `<button id="btnClearStaged" style="color:#f87171;">🗑 清空已选文件</button>` : ''}
       <textarea id="dwSubmitNote" rows="2" placeholder="提交说明（可选）..."></textarea>
       <button id="btnDoSubmit" class="btn-primary">上传到共享盘并推送给 ${reviewer}</button>
@@ -1589,4 +1597,32 @@ document.addEventListener('keydown', (e) => {
     if (selectedTask) { closeDrawer(); return; }
     if (activePage !== 'main') { activePage = 'main'; renderAll(); }
   }
+});
+
+// ==================== v1.3.2 预览区直拖上传 + 右键批量特效 ====================
+const _revPane = document.getElementById('reviewPane');
+if (_revPane) {
+  _revPane.addEventListener('dragover', (e) => { e.preventDefault(); _revPane.style.outline = '2px dashed #3b82f6'; });
+  _revPane.addEventListener('dragleave', () => { _revPane.style.outline = ''; });
+  _revPane.addEventListener('drop', (e) => {
+    e.preventDefault(); _revPane.style.outline = '';
+    if (!selectedTask || drawerMode === 'ly') return;
+    if (e.dataTransfer?.files?.length) {
+      stagedFiles = Array.from(e.dataTransfer.files);
+      renderDrawer();
+      showToast('已拖入文件', '已选中 ' + stagedFiles.length + ' 个文件，点击下方按钮即可提交上传');
+    }
+  });
+}
+document.getElementById('btnCtxSetVfxOn')?.addEventListener('click', () => {
+  const set = new Set(ctxTargetShots);
+  db.shots.forEach(s => { if (set.has(s.id)) s.hasVfx = true; });
+  document.getElementById('shotContextMenu')?.classList.add('hidden');
+  pushState({ title: '批量标记特效', body: '已将 ' + set.size + ' 个镜头标记为特效' });
+});
+document.getElementById('btnCtxSetVfxOff')?.addEventListener('click', () => {
+  const set = new Set(ctxTargetShots);
+  db.shots.forEach(s => { if (set.has(s.id)) s.hasVfx = false; });
+  document.getElementById('shotContextMenu')?.classList.add('hidden');
+  pushState({ title: '批量取消特效', body: '已取消 ' + set.size + ' 个镜头的特效标记' });
 });

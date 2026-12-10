@@ -315,39 +315,39 @@ app.post('/api/ly/sync', (req, res) => {
   const scanDir = fs.existsSync(mrDir) ? mrDir : epDir;
   const shotDirs = fs.readdirSync(scanDir, { withFileTypes: true }).filter(d => d.isDirectory());
   let synced = 0;
+  const emptyDirs = [];
+  const defEp = db.config.episode || ep;
+  const epShots = db.shots.filter(s => (s.episode || defEp) === ep);
   shotDirs.forEach(d => {
+    const folderLow = d.name.toLowerCase();
+    const shot = epShots.find(s => {
+      const idLow = s.id.toLowerCase();
+      return idLow === folderLow || idLow.endsWith('_' + folderLow) || idLow.endsWith(folderLow) || folderLow.endsWith('_' + idLow);
+    });
+    if (!shot) return;
     const fullDir = path.join(scanDir, d.name);
     const frames = fs.readdirSync(fullDir)
-      .filter(f => /\.(png|jpg|jpeg|webp)$/i.test(f))
-      .sort()
+      .filter(f => /.(png|jpg|jpeg|webp)$/i.test(f))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
       .map(f => path.join(fullDir, f));
-    const defEp = db.config.episode || ep;
-    let shot = db.shots.find(s => s.id === d.name && (s.episode || defEp) === ep);
     const relFolder = fs.existsSync(mrDir) ? path.join(ep, path.basename(mrDir), d.name) : path.join(ep, d.name);
-    if (!shot) {
-      shot = {
-        id: d.name, episode: ep, note: '', hasVfx: false,
-        imgAssignee: '',
-        vfxAssignee: '',
-        vidAssignee: '',
-        ly: { folder: relFolder, frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
-        deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
-      };
-      db.shots.push(shot);
-    } else {
-      shot.episode = ep;
-      shot.ly.folder = relFolder;
-      shot.ly.frames = frames;
-      shot.ly.totalFrames = frames.length || shot.ly.totalFrames;
-    }
-    synced++;
+    shot.episode = ep;
+    shot.ly.folder = relFolder;
+    shot.ly.frames = frames;
+    shot.ly.totalFrames = frames.length;
+    if (frames.length > 0) synced++;
+    else emptyDirs.push(shot.id);
   });
+  db._rev = (db._rev || 0) + 1;
   saveDB();
   broadcast('state:sync', db);
-  res.json({ ok: true, synced });
+  const msg = emptyDirs.length
+    ? `已匹配更新 ${synced} 个已有镜头（有帧）；${emptyDirs.length} 个空目录待出帧`
+    : `已匹配更新 ${synced} 个已有镜头序列帧（不新建镜头）`;
+  res.json({ ok: true, synced, emptyDirs, message: msg });
 });
 
-// 上传图片/视频到共享盘（按「集数+镜头号」精确匹配 + 同目录 .part 原子替换 + 可选历史版本归档与首次基线捕获）
+// 上传图片/视频到共享盘
 app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
   const { shotId, stageKey, trackKey, episode, nextVersion } = req.body;
   const ep = String(episode || db.config.episode || '').trim();

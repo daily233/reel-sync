@@ -219,8 +219,10 @@
     <div id="todoFloatBody" class="todo-float-body"></div>
   </div>
 
-  <!-- 镜头号右键删除菜单 -->
-  <div id="shotContextMenu" class="ctx-menu hidden">
+  <!-- 镜头号右键批量菜单 -->
+  <div id="shotContextMenu" class="ctx-menu hidden" style="display:flex;flex-direction:column;gap:2px;">
+    <button id="btnCtxSetVfxOn" style="width:100%;text-align:left;color:#fbbf24;border:none;background:transparent;">✨ 批量标记为特效</button>
+    <button id="btnCtxSetVfxOff" style="width:100%;text-align:left;color:var(--muted);border:none;background:transparent;">✕ 批量取消特效</button>
     <button id="btnCtxDeleteShots" style="width:100%;text-align:left;color:#f87171;border:none;background:transparent;">🗑 <span id="ctxDeleteLabel">删除选中镜头</span></button>
   </div>
 
@@ -307,6 +309,18 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button onclick="document.getElementById('newEpModal').classList.add('hidden')">取消</button>
         <button id="btnAddEp" class="btn-primary">确认新建</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 备注编辑弹窗（兼容 Electron，替代原生 prompt） -->
+  <div id="noteModal" class="lightbox hidden" style="z-index:92;" onclick="this.classList.add('hidden')">
+    <div class="card" style="width:360px;max-width:90vw;display:flex;flex-direction:column;gap:10px;" onclick="event.stopPropagation()">
+      <div id="noteModalTitle" style="font-weight:700;font-size:14px;">📝 编辑镜头备注</div>
+      <textarea id="noteModalInput" rows="3" placeholder="输入备注（留空保存即清除备注）..." style="width:100%;padding:8px;"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button onclick="document.getElementById('noteModal').classList.add('hidden')">取消</button>
+        <button id="btnSaveNoteModal" class="btn-primary">保存备注</button>
       </div>
     </div>
   </div>
