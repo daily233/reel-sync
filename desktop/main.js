@@ -66,7 +66,7 @@ let todoWin = null;
 function ensureMainWin() {
   if (mainWin) return mainWin;
   mainWin = new BrowserWindow({
-    width: 1440, height: 880, minWidth: 1080, minHeight: 680,
+    width: 440, height: 520, minWidth: 420, minHeight: 460,
     title: `ReelSync 镜联 v${APP_VERSION}`, icon: ICON_PATH,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
@@ -74,6 +74,19 @@ function ensureMainWin() {
   mainWin.on('closed', () => { mainWin = null; if (todoWin) todoWin.close(); });
   return mainWin;
 }
+
+ipcMain.on('set-window-mode', (_e, mode) => {
+  if (!mainWin) return;
+  if (mode === 'login') {
+    mainWin.setMinimumSize(420, 460);
+    mainWin.setSize(440, 520);
+    mainWin.center();
+  } else {
+    mainWin.setMinimumSize(1080, 680);
+    mainWin.setSize(1440, 880);
+    mainWin.center();
+  }
+});
 
 function createTodoWindow() {
   if (!serverUrl) return;

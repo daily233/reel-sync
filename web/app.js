@@ -793,21 +793,30 @@ document.getElementById('tabRegister').onclick = () => {
   document.getElementById('registerForm').classList.remove('hidden');
   document.getElementById('loginForm').classList.add('hidden');
 };
-async function doLogin() {
+let _lastWinMode = '';
+let _autoLoginTried = false;
+
+async function doLogin(silent = false) {
   const phone = document.getElementById('loginPhone').value.trim();
   const password = document.getElementById('loginPassword').value;
+  const remember = document.getElementById('chkRememberPwd')?.checked;
   const errEl = document.getElementById('loginError');
   const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, password }) }).then(x => x.json());
-  if (!r.ok) { errEl.textContent = r.error || '登录失败'; errEl.classList.remove('hidden'); return; }
+  if (!r.ok) {
+    if (!silent) { errEl.textContent = r.error || '登录失败'; errEl.classList.remove('hidden'); }
+    return;
+  }
   errEl.classList.add('hidden');
   currentRole = r.user.name;
   localStorage.setItem('reelsync_role', currentRole);
+  if (remember) localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
+  else localStorage.removeItem('reelsync_auth');
   document.getElementById('loginModal').classList.add('hidden');
   renderAll();
 }
-document.getElementById('btnConfirmLogin').onclick = doLogin;
+document.getElementById('btnConfirmLogin').onclick = () => doLogin(false);
 ['loginPhone', 'loginPassword'].forEach(id => {
-  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(false); });
 });
 document.getElementById('btnConfirmRegister').onclick = async () => {
   const name = document.getElementById('regName').value.trim();
@@ -820,7 +829,10 @@ document.getElementById('btnConfirmRegister').onclick = async () => {
   msgEl.classList.remove('hidden');
 };
 document.getElementById('btnLogout').onclick = () => {
-  currentRole = ''; localStorage.removeItem('reelsync_role'); renderAll();
+  currentRole = '';
+  localStorage.removeItem('reelsync_role');
+  localStorage.removeItem('reelsync_auth');
+  renderAll();
 };
 document.getElementById('btnViewMain').onclick = () => { activePage = 'main'; renderAll(); };
 document.getElementById('btnViewManage').onclick = () => { if (isAdmin()) { activePage = 'manage'; renderAll(); } };
@@ -836,6 +848,20 @@ document.getElementById('btnViewManage').onclick = () => { if (isAdmin()) { acti
 function renderAll() {
   if (!db) return;
   updateClock();
+
+  // 首次启动时如果勾选了「记住密码」，自动填充并自动登录
+  if (!IS_TODO_ONLY && !currentRole && !_autoLoginTried) {
+    _autoLoginTried = true;
+    try {
+      const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
+      if (saved && saved.phone && saved.password) {
+        document.getElementById('loginPhone').value = saved.phone;
+        document.getElementById('loginPassword').value = saved.password;
+        if (saved.autoLogin) { doLogin(true); return; }
+      }
+    } catch {}
+  }
+
   renderRoleOptions();
   if (IS_TODO_ONLY) {
     document.getElementById('topBar').classList.add('hidden');
@@ -846,13 +872,18 @@ function renderAll() {
     renderTodoFloat();
     return;
   }
-  // 未登录时彻底隐藏主界面大窗口，只显示独立登录框
+
+  // 未登录时：缩成 440x520 小登录窗，彻底隐藏主界面大窗口
   if (!currentRole || !getCurrentUser()) {
+    if (_lastWinMode !== 'login') { _lastWinMode = 'login'; window.reelDesktop?.setWindowMode('login'); }
     document.getElementById('topBar').classList.add('hidden');
     document.getElementById('page-main').classList.add('hidden');
     document.getElementById('page-manage').classList.add('hidden');
     return;
   }
+
+  // 登录后：展开为 1440x880 主窗口
+  if (_lastWinMode !== 'main') { _lastWinMode = 'main'; window.reelDesktop?.setWindowMode('main'); }
   document.getElementById('topBar').classList.remove('hidden');
   const admin = isAdmin();
   if (!admin) { selCol = null; selShots.clear(); if (activePage === 'manage') activePage = 'main'; }
@@ -861,11 +892,15 @@ function renderAll() {
   document.getElementById('page-main').classList.toggle('hidden', activePage !== 'main');
   document.getElementById('page-manage').classList.toggle('hidden', activePage !== 'manage');
   document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${db.config.episode}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
-  renderDeadlines();
-  renderMasterTable();
-  renderTodoFloat();
-  if (activePage === 'manage') renderManage();
-  if (selectedTask) renderDrawer();
+  try {
+    renderDeadlines();
+    renderMasterTable();
+    renderTodoFloat();
+    if (activePage === 'manage') renderManage();
+    if (selectedTask) renderDrawer();
+  } catch (err) {
+    console.error('renderAll error:', err);
+  }
 }
 
 document.getElementById('btnOpenConfigFile').onclick = () => {

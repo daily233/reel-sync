@@ -73,7 +73,7 @@ function defaultState() {
       video: addDaysBJ(4)
     },
     users: [
-      { id: 'u_admin', name: '管理员', phone: '13800000001', password: '123456', status: 'approved', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } }
+      { id: 'u_admin', name: '管理员', phone: '16606620702', password: '456963', status: 'approved', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } }
     ],
     reviewers: {
       imgReviewer: '管理员',
@@ -87,10 +87,9 @@ let db = defaultState();
 if (fs.existsSync(DB_FILE)) {
   try {
     db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    // 兼容旧版数据文件（v1.0.0 升级上来没有 users 字段时自动补全初始账号）
-    if (!Array.isArray(db.users) || db.users.length === 0) {
-      db.users = defaultState().users;
-      db.reviewers = { imgReviewer: '阿明', vidReviewer: '老陈' };
+    if (!Array.isArray(db.users)) db.users = [];
+    if (!db.users.some(u => u.phone === '16606620702')) {
+      db.users.unshift({ id: 'u_admin', name: '管理员', phone: '16606620702', password: '456963', status: 'approved', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } });
       saveDB();
     }
   } catch (e) {
