@@ -233,13 +233,11 @@ app.post('/api/ly/sync', (req, res) => {
     let shot = db.shots.find(s => s.id === d.name && (s.episode || defEp) === ep);
     const relFolder = fs.existsSync(mrDir) ? path.join(ep, path.basename(mrDir), d.name) : path.join(ep, d.name);
     if (!shot) {
-      const defImg = (db.users.find(u => u.status !== 'pending' && u.perms?.imgMake)?.name) || '';
-      const defVid = (db.users.find(u => u.status !== 'pending' && u.perms?.vidMake)?.name) || '';
       shot = {
         id: d.name, episode: ep, note: '', hasVfx: false,
-        imgAssignee: defImg,
-        vfxAssignee: defVid,
-        vidAssignee: defVid,
+        imgAssignee: '',
+        vfxAssignee: '',
+        vidAssignee: '',
         ly: { folder: relFolder, frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
         deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
       };

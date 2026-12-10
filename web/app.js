@@ -296,7 +296,7 @@ function renderMasterTable() {
   renderFilterCounts();
   const tbody = document.getElementById('masterTableBody');
   const admin = isAdmin();
-  const optHtml = (arr, sel) => arr.map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
+  const optHtml = (arr, sel) => `<option value="" ${!sel ? 'selected' : ''}>未分配</option>` + arr.map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
 
   const list = getEpShots().filter(shot => {
     const ak = getActiveStageKey(shot);
@@ -523,15 +523,56 @@ function renderDrawer() {
     : `${db.config.videoRoot}\\${db.config.episode}\\${stageKey === 'draft' ? 'MP4' : 'FIX'}\\${shot.id}.mp4（同名覆盖）`;
 
   const multiBar = document.getElementById('multiImageBar');
-  if (trackKey === 'image' && cell.files.length > 0) {
+  if (cell.files.length > 0) {
     multiBar.classList.remove('hidden');
-    multiBar.innerHTML = cell.files.map((f, i) => `<button onclick="activeFileIndex=${i};renderDrawer()" class="${i === activeFileIndex ? 'btn-primary' : ''}">图 ${i + 1}</button>`).join('');
+    multiBar.innerHTML = cell.files.map((f, i) => `<button onclick="activeFileIndex=${i};renderDrawer()" class="${i === activeFileIndex ? 'btn-primary' : ''}">${trackKey === 'image' ? `图 ${i + 1}` : (f.name || `视频 ${i + 1}`)}</button>`).join('');
   } else multiBar.classList.add('hidden');
+
+  const isVidTrack = trackKey === 'video' || trackKey === 'vfx';
+  const curFile = cell.files[activeFileIndex] || cell.files[0] || null;
+  const revCanvas = document.getElementById('reviewCanvas');
+  const revVideo = document.getElementById('reviewVideo');
+  const hintEl = document.getElementById('reviewCanvasHint');
+  if (isVidTrack) {
+    revCanvas?.classList.add('hidden');
+    revVideo?.classList.remove('hidden');
+    if (hintEl) hintEl.textContent = curFile ? `🎬 ${curFile.name}` : '尚未上传视频';
+    const nextSrc = curFile?.diskPath ? `/api/media?p=${encodeURIComponent(curFile.diskPath)}` : '';
+    if (revVideo && revVideo.getAttribute('data-src') !== nextSrc) {
+      revVideo.setAttribute('data-src', nextSrc);
+      if (nextSrc) { revVideo.src = nextSrc; revVideo.load(); }
+      else { revVideo.removeAttribute('src'); revVideo.load(); }
+    }
+  } else {
+    revCanvas?.classList.remove('hidden');
+    revVideo?.classList.add('hidden');
+    if (revVideo) { revVideo.pause(); }
+    if (hintEl) hintEl.textContent = '按住鼠标左键可直接画红圈批注';
+  }
+  document.getElementById('btnZoomReview')?.classList.toggle('hidden', isVidTrack || !curFile);
+  document.getElementById('btnUndoDraw')?.classList.toggle('hidden', isVidTrack);
+  document.getElementById('btnClearDraw')?.classList.toggle('hidden', isVidTrack);
+  document.getElementById('btnDeleteCurFile')?.classList.toggle('hidden', !(canUp || canRev) || !curFile);
+
+  document.getElementById('btnZoomReview').onclick = () => {
+    if (!curFile) return;
+    const src = curFile.diskPath ? `/api/media?p=${encodeURIComponent(curFile.diskPath)}` : revCanvas.toDataURL();
+    document.getElementById('clickImgEl').src = src;
+    document.getElementById('clickImgModal').classList.remove('hidden');
+  };
+  document.getElementById('btnDeleteCurFile').onclick = async () => {
+    if (!(canUp || canRev) || !cell.files.length) return;
+    const removed = cell.files.splice(activeFileIndex, 1)[0];
+    activeFileIndex = Math.max(0, Math.min(activeFileIndex, cell.files.length - 1));
+    if (cell.files.length === 0) cell.status = 'todo';
+    await pushState({ title: '已删除文件', body: `${shot.id} 已移除 ${removed?.name || '文件'}` });
+  };
 
   const panel = document.getElementById('dwActionPanel');
   if (cell.status === 'todo' || cell.status === 'rework') {
-    panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${assignee} 或审核人可上传</div>` : `
-      <div id="dropZone" class="dropzone">📂 拖拽${trackKey === 'image' ? '多张图片' : '视频文件'}到这里（自动重命名归档至共享盘）<input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><div style="margin-top:4px;color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件` : ''}</div></div>
+    panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${assignee || '制作人'} 或审核人可上传</div>` : `
+      <div id="dropZone" class="dropzone">📂 拖拽${trackKey === 'image' ? '多张图片' : '视频文件'}到这里（自动重命名归档至共享盘）<input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><div style="margin-top:4px;color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件：${stagedFiles.map(f => f.name).join(', ')}` : ''}</div></div>
+      ${stagedFiles.length ? `<button id="btnClearStaged" style="color:#f87171;">🗑 清空已选文件</button>` : ''}
       <textarea id="dwSubmitNote" rows="2" placeholder="提交说明（可选）..."></textarea>
       <button id="btnDoSubmit" class="btn-primary">上传到共享盘并推送给 ${reviewer}</button>
     `;
@@ -541,6 +582,7 @@ function renderDrawer() {
       fi.onchange = (e) => { stagedFiles = Array.from(e.target.files); renderDrawer(); };
       dz.ondragover = (e) => e.preventDefault();
       dz.ondrop = (e) => { e.preventDefault(); stagedFiles = Array.from(e.dataTransfer.files); renderDrawer(); };
+      document.getElementById('btnClearStaged')?.addEventListener('click', () => { stagedFiles = []; renderDrawer(); });
       document.getElementById('btnDoSubmit').onclick = async () => {
         let uploadedFiles = [{ name: trackKey === 'image' ? `${shot.id}_1.png` : `${shot.id}.mp4`, strokes: [] }];
         if (stagedFiles.length) {
@@ -710,7 +752,7 @@ function applyPaste(values) {
   if (selCol === 'id' && selShots.has('__NEW__')) {
     values.forEach(raw => {
       const id = raw.split(/\t|,/)[0].trim();
-      if (id && !getEpShots().some(s => s.id === id)) db.shots.push({ id, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || currentRole || '', vfxAssignee: getVidMakers()[0] || currentRole || '', vidAssignee: getVidMakers()[0] || currentRole || '', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      if (id && !getEpShots().some(s => s.id === id)) db.shots.push({ id, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: '', vidAssignee: '', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
@@ -720,7 +762,7 @@ function applyPaste(values) {
     if (startIdx < 0) return;
     values.forEach((raw, off) => {
       if (startIdx + off < epShots.length) setVal(epShots[startIdx + off], raw);
-      else if (selCol === 'id' && !epShots.some(s => s.id === raw)) db.shots.push({ id: raw, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || currentRole || '', vfxAssignee: getVidMakers()[0] || currentRole || '', vidAssignee: getVidMakers()[0] || currentRole || '', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      else if (selCol === 'id' && !epShots.some(s => s.id === raw)) db.shots.push({ id: raw, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: '', vidAssignee: '', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
@@ -1035,9 +1077,9 @@ function manualAddShot() {
   if (getEpShots().some(s => s.id === id)) return showToast('镜头已存在', `${getActiveEpisode()} 中已有 ${id}`);
   db.shots.push({
     id, episode: getActiveEpisode(), note: '', hasVfx: false,
-    imgAssignee: getImgMakers()[0] || currentRole || '',
-    vfxAssignee: getVidMakers()[0] || currentRole || '',
-    vidAssignee: getVidMakers()[0] || currentRole || '',
+    imgAssignee: '',
+    vfxAssignee: '',
+    vidAssignee: '',
     ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' },
     deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
   });
