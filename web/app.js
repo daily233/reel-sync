@@ -5,6 +5,7 @@ const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location
 let db = null;
 let currentRole = localStorage.getItem('reelsync_role') || '';
 let activePage = 'main';
+let activeEpisode = localStorage.getItem('reelsync_episode') || '';
 let filters = { ly: '', vfx: '', imgMaker: '', imgComment: '', vidMaker: '', vidComment: '' };
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
 let stagedFiles = [], commentImages = [];
