@@ -114,6 +114,12 @@ let db = defaultState();
 if (fs.existsSync(DB_FILE)) {
   try {
     db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    // 兼容旧版数据文件（v1.0.0 升级上来没有 users 字段时自动补全初始账号）
+    if (!Array.isArray(db.users) || db.users.length === 0) {
+      db.users = defaultState().users;
+      db.reviewers = { imgReviewer: '阿明', vidReviewer: '老陈' };
+      saveDB();
+    }
   } catch (e) {
     console.error('Failed to read DB_FILE, using default state:', e.message);
   }
