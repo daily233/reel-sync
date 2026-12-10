@@ -1,0 +1,783 @@
+// ReelSync (镜联) Client App — 100% 本地零外网依赖 + WebSocket 局域网实时联动
+const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
+
+let db = null;
+let currentRole = localStorage.getItem('reelsync_role') || '图片审核人（阿明）';
+let activePage = 'main';
+let filters = { ly: '', vfx: '', imgMaker: '', imgComment: '', vidMaker: '', vidComment: '' };
+let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
+let stagedFiles = [], commentImages = [];
+let lyFrame = 1, lyPlaying = false, lyTimer = null;
+let selCol = null, selShots = new Set(), isDraggingSel = false, dragAnchorIdx = -1, internalClip = [];
+let ctxTargetShots = [];
+
+const STAGES = [{ key: 'draft', label: '初稿' }, { key: 'screening', label: '审片' }, { key: 'director', label: '导审' }];
+
+// ==================== 1. 北京时间（UTC+8） ====================
+function getBJ() { const n = new Date(); return new Date(n.getTime() + n.getTimezoneOffset() * 60000 + 8 * 3600000); }
+function fmtBJ(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function nowTimeBJ() { const d = getBJ(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+function updateClock() {
+  const d = getBJ();
+  const el = document.getElementById('bjClock');
+  if (el) el.textContent = `北京时间 ${fmtBJ(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+setInterval(updateClock, 1000);
+
+function getDueMeta(due) {
+  if (!due) return { text: '未设日期', color: 'var(--muted)' };
+  const diff = Math.round((new Date(due + 'T00:00:00Z') - new Date(fmtBJ(getBJ()) + 'T00:00:00Z')) / 86400000);
+  if (diff < 0) return { text: `🔴 已逾期 ${Math.abs(diff)} 天`, color: '#f87171' };
+  if (diff === 0) return { text: `🟠 今日截止（到期提醒）`, color: '#fbbf24' };
+  if (diff <= (db?.config?.remindDays || 1)) return { text: `🟠 剩 ${diff} 天（即将到期）`, color: '#fbbf24' };
+  return { text: `🟢 剩 ${diff} 天`, color: '#34d399' };
+}
+
+// ==================== 2. 网络与 WebSocket 实时同步 ====================
+async function pushState(notify = null) {
+  await fetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nextState: db, notify })
+  });
+}
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}`);
+  ws.onopen = () => {
+    const el = document.getElementById('wsStatus');
+    if (el) { el.textContent = '● 已联机'; el.className = 'badge b-green'; }
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'state:sync') {
+      db = msg.payload;
+      renderAll();
+    } else if (msg.type === 'notify' && msg.payload) {
+      showToast(msg.payload.title, msg.payload.body);
+    }
+  };
+  ws.onclose = () => {
+    const el = document.getElementById('wsStatus');
+    if (el) { el.textContent = '○ 重连中...'; el.className = 'badge b-red'; }
+    setTimeout(connectWS, 2000);
+  };
+}
+
+function showToast(title, body) {
+  const c = document.getElementById('toastContainer');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<div style="font-weight:700;">🔔 ${title}</div><div style="color:var(--muted);margin-top:3px;">${body}</div>`;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// ==================== 3. 权限与状态辅助 ====================
+function isAdmin() {
+  return db && (db.members.admins.includes(currentRole) || currentRole === db.reviewers.imgReviewer || currentRole === db.reviewers.vidReviewer);
+}
+function getReviewer(tk) { return tk === 'image' ? db.reviewers.imgReviewer : db.reviewers.vidReviewer; }
+function getAssignee(shot, tk) { return tk === 'image' ? shot.imgAssignee : (tk === 'vfx' ? (shot.vfxAssignee || shot.vidAssignee) : shot.vidAssignee); }
+function isStageDone(shot, sk) { return shot.stages[sk].image.status === 'approved' && shot.stages[sk].video.status === 'approved'; }
+function getActiveStageKey(shot) {
+  if (!isStageDone(shot, 'draft')) return 'draft';
+  if (!isStageDone(shot, 'screening')) return 'screening';
+  if (!isStageDone(shot, 'director')) return 'director';
+  return 'done';
+}
+function getActiveVfxKey(shot) {
+  if (shot.vfx.draft.status !== 'approved') return 'draft';
+  if (shot.vfx.director.status !== 'approved') return 'director';
+  return 'done';
+}
+function getCell(shot, sk, tk) { return tk === 'vfx' ? shot.vfx[sk] : shot.stages[sk][tk]; }
+
+function getStatusMeta(status, stageKey) {
+  if (status === 'rework') {
+    if (stageKey === 'screening') return { label: '审片修改', cls: 'b-orange' };
+    if (stageKey === 'director') return { label: '导审修改中', cls: 'b-fuchsia' };
+    return { label: '返修中', cls: 'b-red' };
+  }
+  const map = {
+    locked: { label: '待前置通过', cls: 'b-muted' },
+    todo: { label: '待制作', cls: 'b-blue' },
+    pending: { label: '待审核', cls: 'b-amber' },
+    wait_confirm: { label: '待确认', cls: 'b-cyan' },
+    approved: { label: '已通过', cls: 'b-green' }
+  };
+  return map[status] || map.locked;
+}
+
+function createEmptyStages() {
+  return {
+    draft: {
+      image: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    },
+    screening: {
+      image: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    },
+    director: {
+      image: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    }
+  };
+}
+function createEmptyVfx() {
+  return {
+    draft: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [] },
+    director: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+  };
+}
+
+// ==================== 4. 缩略图悬停/点击放大 ====================
+window.showHoverImg = (e, src) => {
+  const box = document.getElementById('hoverImgPreview'), img = document.getElementById('hoverImgEl');
+  img.src = src; box.classList.remove('hidden');
+  box.style.left = `${Math.min(e.clientX + 16, window.innerWidth - 390)}px`;
+  box.style.top = `${Math.max(12, Math.min(e.clientY - 40, window.innerHeight - 300))}px`;
+};
+window.hideHoverImg = () => document.getElementById('hoverImgPreview').classList.add('hidden');
+window.openClickImg = (e, src) => {
+  e.stopPropagation(); hideHoverImg();
+  document.getElementById('clickImgEl').src = src;
+  document.getElementById('clickImgModal').classList.remove('hidden');
+};
+function renderThumbStrip(imgs) {
+  if (!imgs || !imgs.length) return '';
+  return `<div class="thumb-strip">${imgs.map(src => `<img src="${src}" class="thumb-img" onmouseenter="showHoverImg(event,'${src}')" onmousemove="showHoverImg(event,'${src}')" onmouseleave="hideHoverImg()" onclick="openClickImg(event,'${src}')" />`).join('')}</div>`;
+}
+
+// ==================== 5. 渲染：角色、周期、筛选统计、主表格 ====================
+function renderRoleOptions() {
+  const rs = document.getElementById('roleSelect');
+  const allRoles = [
+    ...db.members.admins.map(n => ({ v: n, t: `👑 ${n}` })),
+    ...db.members.imgMakers.map(n => ({ v: n, t: `🖼 ${n}（图片制作）` })),
+    ...db.members.vidMakers.map(n => ({ v: n, t: `🎬 ${n}（视频/特效制作）` }))
+  ];
+  rs.innerHTML = allRoles.map(r => `<option value="${r.v}" ${r.v === currentRole ? 'selected' : ''}>${r.t}</option>`).join('');
+  if (!allRoles.some(r => r.v === currentRole)) { currentRole = allRoles[0].v; rs.value = currentRole; }
+}
+
+function renderDeadlines() {
+  const admin = isAdmin();
+  [['Image', 'image'], ['Vfx', 'vfx'], ['Video', 'video']].forEach(([cap, k]) => {
+    const inp = document.getElementById(`dueDate${cap}`), meta = document.getElementById(`dueMeta${cap}`);
+    inp.value = db.deadlines[k] || ''; inp.disabled = !admin;
+    const m = getDueMeta(db.deadlines[k]);
+    meta.textContent = m.text; meta.style.color = m.color;
+  });
+}
+
+function renderFilterCounts() {
+  const total = db.shots.length;
+  const lyFix = db.shots.filter(s => s.ly.animFixState !== 'none').length;
+  const vfxYes = db.shots.filter(s => s.hasVfx).length;
+  const setOpts = (id, list) => {
+    const sel = document.getElementById(id), cur = sel.value;
+    sel.innerHTML = list.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('');
+  };
+  setOpts('colFilterLy', [['', `全部 (${total})`], ['fix', `需返修/待确认 (${lyFix})`]]);
+  setOpts('colFilterVfx', [['', `全部 (${total})`], ['yes', `仅特效 (${vfxYes})`], ['no', `非特效 (${total - vfxYes})`]]);
+  setOpts('colFilterImgMaker', [['', `全部 (${total})`], ...db.members.imgMakers.map(u => [u, `${u} (${db.shots.filter(s => s.imgAssignee === u).length})`])]);
+  setOpts('colFilterVidMaker', [['', `全部 (${total})`], ...db.members.vidMakers.map(u => [u, `${u} (${db.shots.filter(s => s.vidAssignee === u || (s.hasVfx && s.vfxAssignee === u)).length})`])]);
+
+  let iH = 0, iN = 0, iU = 0, iR = 0, vH = 0, vN = 0, vU = 0;
+  db.shots.forEach(s => {
+    const ak = getActiveStageKey(s);
+    if (ak !== 'done') {
+      const ic = s.stages[ak].image, vc = s.stages[ak].video;
+      if (ic.latestComment) iH++; else iN++;
+      if (ic.status !== 'approved') iU++;
+      if (ic.status === 'rework' || ic.status === 'wait_confirm' || ic.escalatedFromVideo) iR++;
+      if (vc.latestComment) vH++; else vN++;
+      if (vc.status !== 'approved') vU++;
+    }
+  });
+  setOpts('colFilterImgComment', [['', `全部 (${total})`], ['has', `有意见 (${iH})`], ['none', `无意见 (${iN})`], ['unapproved', `未通过 (${iU})`], ['rework', `返修/退回 (${iR})`]]);
+  setOpts('colFilterVidComment', [['', `全部 (${total})`], ['has', `有意见 (${vH})`], ['none', `无意见 (${vN})`], ['unapproved', `未通过 (${vU})`]]);
+}
+
+function renderMasterTable() {
+  renderFilterCounts();
+  const tbody = document.getElementById('masterTableBody');
+  const admin = isAdmin();
+  const optHtml = (arr, sel) => arr.map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
+
+  const list = db.shots.filter(shot => {
+    const ak = getActiveStageKey(shot);
+    if (filters.ly === 'fix' && shot.ly.animFixState === 'none') return false;
+    if (filters.vfx === 'yes' && !shot.hasVfx) return false;
+    if (filters.vfx === 'no' && shot.hasVfx) return false;
+    if (filters.imgMaker && shot.imgAssignee !== filters.imgMaker) return false;
+    if (filters.vidMaker && shot.vidAssignee !== filters.vidMaker && !(shot.hasVfx && shot.vfxAssignee === filters.vidMaker)) return false;
+    if (ak !== 'done') {
+      const ic = shot.stages[ak].image, vc = shot.stages[ak].video;
+      if (filters.imgComment === 'has' && !ic.latestComment) return false;
+      if (filters.imgComment === 'none' && ic.latestComment) return false;
+      if (filters.imgComment === 'unapproved' && ic.status === 'approved') return false;
+      if (filters.imgComment === 'rework' && ic.status !== 'rework' && ic.status !== 'wait_confirm' && !ic.escalatedFromVideo) return false;
+      if (filters.vidComment === 'has' && !vc.latestComment) return false;
+      if (filters.vidComment === 'none' && vc.latestComment) return false;
+      if (filters.vidComment === 'unapproved' && vc.status === 'approved') return false;
+    }
+    return true;
+  });
+
+  const stageCls = { draft: 'b-blue', screening: 'b-amber', director: 'b-purple', done: 'b-green' };
+
+  tbody.innerHTML = list.map(shot => {
+    const ak = getActiveStageKey(shot);
+    const stLabel = ak === 'done' ? '✅ 完成' : STAGES.find(x => x.key === ak).label;
+    const lyCls = shot.ly.animFixState === 'needs_fix' ? 'alert-red' : (shot.ly.animFixState === 'wait_img_reviewer' ? 'alert-amber' : '');
+    const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">🔴 拍屏返修</span>' : (shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">🟠 待图审确认</span>' : '<span style="color:var(--muted);">正常</span>');
+
+    const vfxAk = shot.hasVfx ? getActiveVfxKey(shot) : 'done';
+    const vfxInProg = shot.hasVfx && vfxAk !== 'done';
+    const vfxDone = shot.hasVfx && !vfxInProg;
+    const vfxSame = vfxDone && (!shot.vfxAssignee || shot.vfxAssignee === shot.vidAssignee);
+    const vfxDiff = vfxDone && shot.vfxAssignee && shot.vfxAssignee !== shot.vidAssignee;
+
+    const vidMakerCell = vfxInProg
+      ? `<div style="color:#fbbf24;font-size:11px;margin-bottom:4px;">✨ 特效制作中</div>${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','vfxAssignee',this.value)" style="width:100%;">${optHtml(db.members.vidMakers, getAssignee(shot, 'vfx'))}</select>` : getAssignee(shot, 'vfx')}`
+      : `<div>${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','vidAssignee',this.value)" style="width:100%;">${optHtml(db.members.vidMakers, shot.vidAssignee)}</select>` : shot.vidAssignee}${vfxSame ? '<div style="margin-top:4px;"><span class="badge b-amber">✨ 本人兼特效</span></div>' : ''}${vfxDiff ? `<div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border);color:#fbbf24;font-size:11px;">✨ 特效：${shot.vfxAssignee}</div>` : ''}</div>`;
+
+    const renderSub = (tk) => {
+      if (ak === 'done') return `<div style="text-align:center;color:#34d399;padding:8px;">✅ 导审通过</div>`;
+      const cell = shot.stages[ak][tk], meta = getStatusMeta(cell.status, ak);
+      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" onclick="openTaskDrawer('${shot.id}','${ak}','${tk}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span class="badge ${meta.cls}">${meta.label}</span><span style="color:#60a5fa;font-size:11px;">侧边窗 →</span></div>
+        ${cell.latestComment ? `<div class="comment-box">${cell.latestComment}${renderThumbStrip(cell.latestImages)}</div>` : `<div style="margin-top:4px;font-size:11px;color:var(--muted);">暂无意见</div>`}
+      </div>`;
+    };
+
+    const collapsedVfx = vfxDone
+      ? `<details style="margin-bottom:6px;border:1px solid rgba(245,158,11,0.35);border-radius:6px;background:rgba(245,158,11,0.06);font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;">✨ 特效意见（已通过 · 点击展开/折叠）</summary><div onclick="openTaskDrawer('${shot.id}','director','vfx')" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${shot.vfx.director.latestComment || shot.vfx.draft.latestComment || '特效已通过'}${renderThumbStrip(shot.vfx.director.latestImages)}</div></details>` : '';
+
+    const vidReviewCell = vfxInProg
+      ? (() => {
+          const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status, vfxAk);
+          return `<div class="sub-card alert-amber" onclick="openTaskDrawer('${shot.id}','${vfxAk}','vfx')"><div style="display:flex;justify-content:space-between;"><span style="color:#fbbf24;font-weight:600;">✨ 特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}">${vm.label}</span></div>${vc.latestComment ? `<div class="comment-box">${vc.latestComment}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
+        })()
+      : `${collapsedVfx}${renderSub('video')}`;
+
+    const defBadges = (shot.deferredIssues || []).filter(d => !d.resolved).map(d => `<span class="badge b-amber" style="margin-top:4px;">📌 留待${d.targetStage === 'screening' ? '审片' : '导审'}</span>`).join('');
+
+    return `<tr>
+      <td data-col="id" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'id','${shot.id}')" onmouseenter="onCellMouseEnter('id','${shot.id}')" oncontextmenu="onShotContextMenu(event,'${shot.id}')" class="mono cursor-cell ${isCellSelected('id', shot.id) ? 'cell-selected' : ''}" style="font-weight:700;">
+        <div>${shot.id}</div><div style="margin-top:4px;"><span class="badge ${stageCls[ak]}">${stLabel}</span></div>${defBadges}
+      </td>
+      <td data-col="note" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'note','${shot.id}')" onmouseenter="onCellMouseEnter('note','${shot.id}')" class="cursor-cell ${isCellSelected('note', shot.id) ? 'cell-selected' : ''}">
+        ${admin ? `<textarea rows="2" onclick="event.stopPropagation()" onchange="updateField('${shot.id}','note',this.value)" placeholder="备注..." style="width:100%;resize:none;">${shot.note || ''}</textarea>` : `<div style="color:var(--muted);">${shot.note || '—'}</div>`}
+      </td>
+      <td><div class="sub-card ${lyCls}" onclick="openLyDrawer('${shot.id}')"><div style="display:flex;justify-content:space-between;"><span>📁 ${shot.ly.folder}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
+      <td data-col="vfx" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vfx','${shot.id}')" onmouseenter="onCellMouseEnter('vfx','${shot.id}')" class="cursor-cell ${isCellSelected('vfx', shot.id) ? 'cell-selected' : ''}" style="text-align:center;">
+        <button onclick="event.stopPropagation();toggleVfx('${shot.id}')" ${!admin ? 'disabled' : ''} class="${shot.hasVfx ? 'btn-warn' : ''}">${shot.hasVfx ? '✨ 是' : '否'}</button>
+      </td>
+      <td data-col="imgAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'imgAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('imgAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
+        ${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','imgAssignee',this.value)" style="width:100%;">${optHtml(db.members.imgMakers, shot.imgAssignee)}</select>` : shot.imgAssignee}
+      </td>
+      <td>${renderSub('image')}</td>
+      <td data-col="vidAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vidAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('vidAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
+      <td>${vidReviewCell}</td>
+    </tr>`;
+  }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="7" style="color:var(--muted);">审核人单击此处按 Ctrl+V 可直接粘贴 Excel 整列镜头号</td></tr>` : '');
+}
+
+window.updateField = (id, f, v) => { if (!isAdmin()) return; db.shots.find(x => x.id === id)[f] = v; pushState(); };
+window.toggleVfx = (id) => { if (!isAdmin()) return; const s = db.shots.find(x => x.id === id); s.hasVfx = !s.hasVfx; pushState(); };
+
+// ==================== 6. 侧边窗：上传 / 审核 / 保留问题 / 红笔批注 / LY 对比 ====================
+const lyCanvas = document.getElementById('lyCanvas'), lyCtx = lyCanvas.getContext('2d');
+function drawLyCanvas(shot) {
+  if (!shot) return;
+  lyCtx.clearRect(0, 0, 460, 240); lyCtx.fillStyle = '#111827'; lyCtx.fillRect(0, 0, 460, 240);
+  const f = lyFrame, frames = shot.ly.frames || [];
+  if (frames[f - 1]) {
+    const img = new Image(); img.onload = () => { lyCtx.drawImage(img, 0, 0, 460, 240); }; img.src = `/api/media?p=${encodeURIComponent(frames[f - 1])}`;
+  } else {
+    const t = (f - 1) / Math.max(1, (shot.ly.totalFrames || 48) - 1);
+    lyCtx.fillStyle = '#3b82f6'; lyCtx.beginPath(); lyCtx.arc(80 + t * 300, 120, 24, 0, Math.PI * 2); lyCtx.fill();
+    lyCtx.fillStyle = '#f8fafc'; lyCtx.font = 'bold 13px monospace'; lyCtx.fillText(`LY · ${shot.id} · F${String(f).padStart(3, '0')}`, 18, 28);
+  }
+  document.getElementById('lyFrameCounter').textContent = `F${String(f).padStart(3, '0')} / F${shot.ly.totalFrames || 48}`;
+  document.getElementById('lyScrubber').max = shot.ly.totalFrames || 48;
+  document.getElementById('lyScrubber').value = f;
+}
+
+function stopLy() { lyPlaying = false; if (lyTimer) clearInterval(lyTimer); lyTimer = null; document.getElementById('btnLyPlay').textContent = '▶ 播放'; }
+document.getElementById('btnLyPlay').onclick = () => {
+  const s = db.shots.find(x => x.id === selectedTask.shotId);
+  if (lyPlaying) { stopLy(); return; }
+  lyPlaying = true; document.getElementById('btnLyPlay').textContent = '⏸ 暂停';
+  lyTimer = setInterval(() => { lyFrame = lyFrame >= (s.ly.totalFrames || 48) ? 1 : lyFrame + 1; drawLyCanvas(s); }, 60);
+};
+document.getElementById('btnLyPrev').onclick = () => { stopLy(); lyFrame = Math.max(1, lyFrame - 1); drawLyCanvas(db.shots.find(x => x.id === selectedTask.shotId)); };
+document.getElementById('btnLyNext').onclick = () => { stopLy(); const s = db.shots.find(x => x.id === selectedTask.shotId); lyFrame = Math.min(s.ly.totalFrames || 48, lyFrame + 1); drawLyCanvas(s); };
+document.getElementById('lyScrubber').oninput = (e) => { stopLy(); lyFrame = +e.target.value; drawLyCanvas(db.shots.find(x => x.id === selectedTask.shotId)); };
+document.getElementById('btnMarkLyFrame').onclick = () => {
+  const s = db.shots.find(x => x.id === selectedTask.shotId);
+  if (!s.ly.markedFrames.includes(lyFrame)) { s.ly.markedFrames.push(lyFrame); s.ly.markedFrames.sort((a, b) => a - b); pushState(); }
+};
+lyCanvas.ondragstart = (e) => {
+  const s = db.shots.find(x => x.id === selectedTask.shotId);
+  const fp = (s.ly.frames || [])[lyFrame - 1];
+  if (window.reelDesktop && fp) { e.preventDefault(); window.reelDesktop.startFileDrag(fp); }
+  if (!s.ly.markedFrames.includes(lyFrame)) { s.ly.markedFrames.push(lyFrame); pushState(); }
+};
+
+// 审核画布红笔批注
+const rCanvas = document.getElementById('reviewCanvas'), rCtx = rCanvas.getContext('2d');
+let isDrawing = false, curStroke = null;
+function getCurFile() {
+  if (drawerMode !== 'task' || !selectedTask) return null;
+  return getCell(db.shots.find(x => x.id === selectedTask.shotId), selectedTask.stageKey, selectedTask.trackKey).files[activeFileIndex] || null;
+}
+function drawReviewCanvas() {
+  rCtx.clearRect(0, 0, 520, 270); rCtx.fillStyle = '#141923'; rCtx.fillRect(0, 0, 520, 270);
+  const f = getCurFile();
+  const drawStrokes = () => {
+    if (!f || !f.strokes) return;
+    rCtx.strokeStyle = '#ef4444'; rCtx.lineWidth = 2.5; rCtx.lineCap = 'round';
+    f.strokes.forEach(pts => { if (pts.length < 2) return; rCtx.beginPath(); rCtx.moveTo(pts[0].x, pts[0].y); pts.slice(1).forEach(p => rCtx.lineTo(p.x, p.y)); rCtx.stroke(); });
+  };
+  if (f && f.url) {
+    const img = new Image(); img.onload = () => { rCtx.drawImage(img, 0, 0, 520, 270); drawStrokes(); }; img.src = f.url;
+  } else {
+    rCtx.fillStyle = '#94a3b8'; rCtx.font = 'bold 14px monospace'; rCtx.textAlign = 'center';
+    rCtx.fillText(f ? f.name : '尚未上传文件（支持拖拽上传）', 260, 135);
+    drawStrokes();
+  }
+}
+rCanvas.onmousedown = (e) => {
+  const f = getCurFile(); if (!f) return;
+  const r = rCanvas.getBoundingClientRect();
+  isDrawing = true; curStroke = [{ x: (e.clientX - r.left) * (520 / r.width), y: (e.clientY - r.top) * (270 / r.height) }];
+  f.strokes = f.strokes || []; f.strokes.push(curStroke);
+};
+rCanvas.onmousemove = (e) => {
+  if (!isDrawing) return;
+  const r = rCanvas.getBoundingClientRect();
+  curStroke.push({ x: (e.clientX - r.left) * (520 / r.width), y: (e.clientY - r.top) * (270 / r.height) });
+  drawReviewCanvas();
+};
+window.addEventListener('mouseup', () => { isDrawing = false; });
+document.getElementById('btnUndoDraw').onclick = () => { const f = getCurFile(); if (f && f.strokes?.length) { f.strokes.pop(); drawReviewCanvas(); } };
+document.getElementById('btnClearDraw').onclick = () => { const f = getCurFile(); if (f) { f.strokes = []; drawReviewCanvas(); } };
+document.getElementById('btnDragOriginal').ondragstart = (e) => {
+  const f = getCurFile();
+  if (window.reelDesktop && f?.path) { e.preventDefault(); window.reelDesktop.startFileDrag(f.path); }
+  else showToast('拖出原图', f?.path || 'Windows 桌面端将直接拖出共享盘原图文件');
+};
+
+window.openLyDrawer = (id) => { stopLy(); drawerMode = 'ly'; compareMode = false; selectedTask = { shotId: id }; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
+window.openTaskDrawer = (id, sk, tk) => { stopLy(); drawerMode = 'task'; compareMode = false; selectedTask = { shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; stagedFiles = []; commentImages = []; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
+window.closeDrawer = () => { stopLy(); drawerMode = null; selectedTask = null; document.getElementById('drawerOverlay').classList.add('hidden'); document.getElementById('sideDrawer').classList.add('hidden'); };
+document.getElementById('btnToggleCompare').onclick = () => { compareMode = !compareMode; renderDrawer(); };
+
+function renderDrawer() {
+  if (!selectedTask || !db) return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  if (!shot) { closeDrawer(); return; }
+  const drawer = document.getElementById('sideDrawer'), lyPane = document.getElementById('lyPane'), reviewPane = document.getElementById('reviewPane');
+  drawer.classList.toggle('wide', compareMode);
+  document.getElementById('visualGrid').style.gridTemplateColumns = compareMode ? '1fr 1fr' : '1fr';
+  document.getElementById('dwShotId').textContent = shot.id;
+
+  // 保留问题清单
+  const defBox = document.getElementById('dwDeferredBox');
+  if (shot.deferredIssues?.length) {
+    defBox.classList.remove('hidden');
+    document.getElementById('dwDeferredList').innerHTML = shot.deferredIssues.map(d => `<div style="display:flex;justify-content:space-between;gap:8px;${d.resolved ? 'opacity:0.5;text-decoration:line-through;' : ''}"><span><b>[留待${d.targetStage === 'screening' ? '审片' : '导审'}]</b> ${d.from}：${d.text}</span><button onclick="toggleDeferred('${shot.id}',${d.id})">${d.resolved ? '已解决' : '标记解决'}</button></div>`).join('');
+  } else defBox.classList.add('hidden');
+
+  // LY 拍屏返修流转决策
+  const lyBox = document.getElementById('lyFixFlowBox');
+  if (shot.ly.animFixState === 'needs_fix') {
+    lyBox.className = 'card'; lyBox.style.borderColor = '#ef4444';
+    lyBox.innerHTML = `<div style="color:#f87171;font-weight:600;margin-bottom:6px;">🔴 拍屏需返修：${shot.ly.animFixNote}</div><button class="btn-danger" onclick="markLyFixed('${shot.id}')">✅ 动画已改完 → 推送给图片审核人确认</button>`;
+  } else if (shot.ly.animFixState === 'wait_img_reviewer') {
+    lyBox.className = 'card'; lyBox.style.borderColor = '#f59e0b';
+    lyBox.innerHTML = `<div style="color:#fbbf24;font-weight:600;margin-bottom:6px;">🟠 拍屏已改完，待【${db.reviewers.imgReviewer}】决定：</div><div class="grid-2"><button class="btn-danger" onclick="decideLy('${shot.id}',true)">需要改图片（打回 ${shot.imgAssignee}）</button><button class="btn-success" onclick="decideLy('${shot.id}',false)">无需改图（直推视频/特效+视审）</button></div>`;
+  } else lyBox.className = 'hidden';
+
+  document.getElementById('lyMarkedList').innerHTML = (shot.ly.markedFrames || []).map(f => `<button onclick="lyFrame=${f};drawLyCanvas(db.shots.find(x=>x.id==='${shot.id}'))" class="btn-warn" style="padding:2px 6px;">📌 F${String(f).padStart(3, '0')}</button>`).join('');
+
+  if (drawerMode === 'ly') {
+    document.getElementById('btnToggleCompare').classList.add('hidden');
+    lyPane.classList.remove('hidden'); reviewPane.classList.add('hidden');
+    document.getElementById('dwActionPanel').classList.add('hidden'); document.getElementById('dwHistoryWrap').classList.add('hidden');
+    document.getElementById('dwStageLabel').textContent = 'LY 拍屏序列帧';
+    document.getElementById('dwPathBar').textContent = `${db.config.lyRoot}\\${shot.ly.folder}`;
+    drawLyCanvas(shot); return;
+  }
+
+  const { stageKey, trackKey } = selectedTask;
+  const cell = getCell(shot, stageKey, trackKey), meta = getStatusMeta(cell.status, stageKey);
+  const assignee = getAssignee(shot, trackKey), reviewer = getReviewer(trackKey);
+  const canUp = isAdmin() || assignee === currentRole, canRev = reviewer === currentRole;
+
+  reviewPane.classList.remove('hidden'); document.getElementById('dwActionPanel').classList.remove('hidden'); document.getElementById('dwHistoryWrap').classList.remove('hidden');
+  document.getElementById('btnToggleCompare').classList.toggle('hidden', trackKey !== 'image');
+  lyPane.classList.toggle('hidden', !compareMode); if (compareMode) drawLyCanvas(shot);
+
+  document.getElementById('dwStageLabel').textContent = `${trackKey === 'image' ? '图片' : (trackKey === 'vfx' ? '✨ 特效' : '视频')} · ${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}`;
+  document.getElementById('dwStatusBadge').innerHTML = `<span class="badge ${meta.cls}">${meta.label}</span>`;
+  document.getElementById('dwAssigneeInfo').textContent = `制作：${assignee} ｜ 审核：${reviewer}`;
+  document.getElementById('dwPathBar').textContent = trackKey === 'image'
+    ? `${db.config.imageRoot}\\${shot.imgAssignee}\\${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}\\${shot.id}_1.png（同版覆盖）`
+    : `${db.config.videoRoot}\\${db.config.episode}\\${stageKey === 'draft' ? 'MP4' : 'FIX'}\\${shot.id}.mp4（同名覆盖）`;
+
+  const multiBar = document.getElementById('multiImageBar');
+  if (trackKey === 'image' && cell.files.length > 0) {
+    multiBar.classList.remove('hidden');
+    multiBar.innerHTML = cell.files.map((f, i) => `<button onclick="activeFileIndex=${i};renderDrawer()" class="${i === activeFileIndex ? 'btn-primary' : ''}">图 ${i + 1}</button>`).join('');
+  } else multiBar.classList.add('hidden');
+
+  const panel = document.getElementById('dwActionPanel');
+  if (cell.status === 'todo' || cell.status === 'rework') {
+    panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${assignee} 或审核人可上传</div>` : `
+      <div id="dropZone" class="dropzone">📂 拖拽${trackKey === 'image' ? '多张图片' : '视频文件'}到这里（自动重命名归档至共享盘）<input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><div style="margin-top:4px;color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件` : ''}</div></div>
+      <textarea id="dwSubmitNote" rows="2" placeholder="提交说明（可选）..."></textarea>
+      <button id="btnDoSubmit" class="btn-primary">上传到共享盘并推送给 ${reviewer}</button>
+    `;
+    if (canUp) {
+      const dz = document.getElementById('dropZone'), fi = document.getElementById('fileInput');
+      dz.onclick = () => fi.click();
+      fi.onchange = (e) => { stagedFiles = Array.from(e.target.files); renderDrawer(); };
+      dz.ondragover = (e) => e.preventDefault();
+      dz.ondrop = (e) => { e.preventDefault(); stagedFiles = Array.from(e.dataTransfer.files); renderDrawer(); };
+      document.getElementById('btnDoSubmit').onclick = async () => {
+        let uploadedFiles = [{ name: trackKey === 'image' ? `${shot.id}_1.png` : `${shot.id}.mp4`, strokes: [] }];
+        if (stagedFiles.length) {
+          const fd = new FormData();
+          fd.append('shotId', shot.id); fd.append('stageKey', stageKey); fd.append('trackKey', trackKey);
+          stagedFiles.forEach(f => fd.append('files', f));
+          const res = await fetch('/api/upload', { method: 'POST', body: fd }).then(r => r.json());
+          if (res.ok) uploadedFiles = res.files;
+        }
+        cell.version += 1; cell.status = 'pending'; if (trackKey === 'image') cell.escalatedFromVideo = false;
+        cell.files = uploadedFiles;
+        const note = document.getElementById('dwSubmitNote').value.trim() || `已归档 ${uploadedFiles.map(x => x.name).join(', ')}`;
+        cell.latestComment = `${assignee}：${note}`; cell.latestImages = [];
+        cell.history.push({ time: nowTimeBJ(), user: assignee, action: `提交 v${cell.version}`, comment: note, images: [] });
+        stagedFiles = [];
+        await pushState({ title: `新审核待办 → ${reviewer}`, body: `${assignee} 提交了 ${shot.id}` });
+      };
+    }
+  } else if (cell.status === 'pending') {
+    panel.innerHTML = !canRev ? `<div style="text-align:center;color:#fbbf24;">⏳ 等待 ${reviewer} 审核</div>` : `
+      ${trackKey === 'vfx' && stageKey === 'director' ? `<div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:#fbbf24;">✨ 特效通过后推送给：</span><select id="vfxNextMaker">${db.members.vidMakers.map(u => `<option value="${u}" ${u === shot.vidAssignee ? 'selected' : ''}>${u}</option>`).join('')}</select></div>` : ''}
+      <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见（支持 Ctrl+V 粘贴截图作为返修参考图）..."></textarea>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button id="btnAddCmtImg">📎 添加参考图</button><input id="cmtImgInput" type="file" multiple accept="image/*" class="hidden" />
+        <select id="deferSelect"><option value="">难点不保留</option><option value="screening">📌 保留至【审片】</option><option value="director">📌 保留至【导审】</option></select>
+        <label style="color:#f87171;"><input id="chkPushLy" type="checkbox" /> 推送拍屏</label>
+      </div>
+      ${renderThumbStrip(commentImages)}
+      <div class="grid-2"><button id="btnReject" class="btn-danger">打回返修（→ ${assignee}）</button><button id="btnApprove" class="btn-success">审核通过</button></div>
+      ${trackKey === 'video' ? `<button id="btnPushImgRework" class="btn-danger" style="opacity:0.85;">🚨 推送图片返修给【${db.reviewers.imgReviewer}】（待确认）</button>` : ''}
+    `;
+    if (canRev) {
+      const uploadCmtFile = async (file) => {
+        const fd = new FormData(); fd.append('file', file);
+        const r = await fetch('/api/comment-image', { method: 'POST', body: fd }).then(x => x.json());
+        if (r.ok) { commentImages.push(r.url); renderDrawer(); }
+      };
+      document.getElementById('btnAddCmtImg').onclick = () => document.getElementById('cmtImgInput').click();
+      document.getElementById('cmtImgInput').onchange = (e) => Array.from(e.target.files).forEach(uploadCmtFile);
+      document.getElementById('dwCommentInput').onpaste = (e) => Array.from(e.clipboardData?.items || []).filter(i => i.type.startsWith('image/')).forEach(i => uploadCmtFile(i.getAsFile()));
+      const doRev = async (approve) => {
+        const msg = document.getElementById('dwCommentInput').value.trim();
+        const defer = document.getElementById('deferSelect').value;
+        const pushLy = document.getElementById('chkPushLy').checked;
+        const imgs = [...commentImages]; commentImages = [];
+        if (pushLy) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg || '动画需修改'; }
+        if (defer && msg) { shot.deferredIssues = shot.deferredIssues || []; shot.deferredIssues.push({ id: Date.now(), targetStage: defer, from: reviewer, text: msg, resolved: false }); }
+        if (!approve) {
+          cell.status = 'rework'; cell.latestComment = `${reviewer}：${msg || '请修改'}`; cell.latestImages = imgs;
+          cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '打回返修', comment: msg || '请修改', images: imgs });
+        } else {
+          cell.status = 'approved'; cell.latestComment = `${reviewer}：${msg || '通过'}`; cell.latestImages = imgs;
+          cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '审核通过', comment: msg || '通过', images: imgs });
+          if (trackKey === 'vfx' && stageKey === 'draft') shot.vfx.director.status = 'todo';
+          else if (trackKey === 'vfx' && stageKey === 'director') { shot.vidAssignee = document.getElementById('vfxNextMaker')?.value || shot.vidAssignee; shot.stages.draft.video.status = 'todo'; closeDrawer(); }
+          else if (trackKey === 'image' && shot.stages[stageKey].video.status === 'locked') shot.stages[stageKey].video.status = 'todo';
+          else if (trackKey === 'video') {
+            const idx = STAGES.findIndex(x => x.key === stageKey);
+            if (idx + 1 < STAGES.length) {
+              const nk = STAGES[idx + 1].key;
+              ['image', 'video'].forEach(k => { shot.stages[nk][k].files = shot.stages[stageKey][k].files.map(f => ({ ...f, strokes: [] })); shot.stages[nk][k].status = 'pending'; shot.stages[nk][k].latestComment = ''; shot.stages[nk][k].latestImages = []; });
+            }
+            closeDrawer();
+          }
+        }
+        await pushState({ title: approve ? '审核通过' : '打回返修', body: `${shot.id} ${approve ? '已通过' : '已打回给 ' + assignee}` });
+      };
+      document.getElementById('btnReject').onclick = () => doRev(false);
+      document.getElementById('btnApprove').onclick = () => doRev(true);
+      if (document.getElementById('btnPushImgRework')) {
+        document.getElementById('btnPushImgRework').onclick = async () => {
+          const msg = document.getElementById('dwCommentInput').value.trim() || '视频审核退回图片返修';
+          shot.stages[stageKey].image.status = 'wait_confirm'; shot.stages[stageKey].image.escalatedFromVideo = true;
+          shot.stages[stageKey].image.latestComment = `🚨[视审退回·待确认] ${msg}`;
+          if (document.getElementById('chkPushLy').checked) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg; }
+          await pushState({ title: `待确认 → ${db.reviewers.imgReviewer}`, body: `${shot.id} 视频审核推送了图片返修` });
+        };
+      }
+    }
+  } else if (cell.status === 'wait_confirm') {
+    panel.innerHTML = !canRev ? `<div style="text-align:center;color:#22d3ee;">⏳ 待 ${reviewer} 确认是否需要返修</div>` : `
+      <textarea id="dwConfirmNote" rows="2" placeholder="补充意见（选填）..."></textarea>
+      <div class="grid-2"><button id="btnConfirmRework" class="btn-danger">确认返修（→ ${assignee}）</button><button id="btnDismissRework" class="btn-success">无需返修</button></div>
+    `;
+    if (canRev) {
+      document.getElementById('btnConfirmRework').onclick = async () => { cell.status = 'rework'; const ex = document.getElementById('dwConfirmNote').value.trim(); if (ex) cell.latestComment = `${reviewer}：${ex}`; await pushState({ title: '确认返修', body: `${shot.id} 已推送给 ${assignee}` }); };
+      document.getElementById('btnDismissRework').onclick = async () => { cell.status = 'approved'; cell.escalatedFromVideo = false; await pushState(); };
+    }
+  } else if (cell.status === 'approved' && canRev) {
+    panel.innerHTML = `
+      <div style="color:#34d399;font-weight:600;">✅ 已通过（审核人可随时撤回继续返修）：</div>
+      <textarea id="dwReopenNote" rows="2" placeholder="填写新意见..."></textarea>
+      <button id="btnReopen" class="btn-danger">↩ 撤回通过并继续返修（→ ${assignee}）</button>
+    `;
+    document.getElementById('btnReopen').onclick = async () => {
+      const msg = document.getElementById('dwReopenNote').value.trim() || '继续返修';
+      cell.status = 'rework'; cell.latestComment = `${reviewer}：${msg}`;
+      cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '撤回通过·继续返修', comment: msg, images: [] });
+      await pushState({ title: '撤回返修', body: `${shot.id} 已重新推送给 ${assignee}` });
+    };
+  } else {
+    panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${cell.status === 'approved' ? '✅ 已通过' : '🔒 待前置通过'}</div>`;
+  }
+
+  const revHist = (cell.history || []).slice().reverse();
+  document.getElementById('dwHistoryList').innerHTML = revHist.length === 0 ? `<div style="text-align:center;color:var(--muted);">暂无记录</div>` : revHist.map((h, i) => i === 0
+    ? `<div style="padding:10px;border-radius:8px;border:2px solid var(--primary);background:rgba(59,130,246,0.1);"><div style="font-weight:700;color:#60a5fa;display:flex;justify-content:space-between;"><span>📌 最新意见 · ${h.user}（${h.action}）</span><span>${h.time}</span></div><div style="font-size:14px;font-weight:600;margin-top:4px;">${h.comment}</div>${renderThumbStrip(h.images)}</div>`
+    : `<div style="padding:7px;border-radius:6px;border:1px solid var(--border);opacity:0.75;"><div style="display:flex;justify-content:space-between;font-size:11px;"><span>${h.user} · ${h.action}</span><span>${h.time}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${h.comment}</div>${renderThumbStrip(h.images)}</div>`
+  ).join('');
+  drawReviewCanvas();
+}
+
+window.toggleDeferred = (shotId, id) => { const s = db.shots.find(x => x.id === shotId); const d = s.deferredIssues.find(x => x.id === id); if (d) d.resolved = !d.resolved; pushState(); };
+window.markLyFixed = (id) => { db.shots.find(x => x.id === id).ly.animFixState = 'wait_img_reviewer'; pushState({ title: '拍屏已改完', body: `${id} 待图片审核人确认` }); };
+window.decideLy = (id, needImg) => {
+  const s = db.shots.find(x => x.id === id), ak = getActiveStageKey(s); s.ly.animFixState = 'none';
+  if (needImg) s.stages[ak].image.status = 'rework';
+  pushState({ title: needImg ? '拍屏后需改图' : '无需改图', body: needImg ? `已打回 ${s.imgAssignee}` : `已直推视频/特效与视频审核人` });
+};
+
+// ==================== 7. Excel 式单元格多选 & Ctrl+C / Ctrl+V & 右键多选删除 ====================
+function isCellSelected(col, shotId) { return selCol === col && selShots.has(shotId); }
+function syncSelClasses() { document.querySelectorAll('#masterTableBody td[data-col]').forEach(td => td.classList.toggle('cell-selected', isCellSelected(td.dataset.col, td.dataset.shot))); }
+window.onCellMouseDown = (e, col, shotId) => {
+  if (!isAdmin() || ['SELECT', 'BUTTON', 'TEXTAREA', 'INPUT'].includes(e.target.tagName)) return;
+  const idx = db.shots.findIndex(s => s.id === shotId);
+  if (e.shiftKey && selCol === col && dragAnchorIdx >= 0 && idx >= 0) {
+    const [a, b] = [Math.min(dragAnchorIdx, idx), Math.max(dragAnchorIdx, idx)];
+    selShots = new Set(db.shots.slice(a, b + 1).map(s => s.id));
+  } else if ((e.ctrlKey || e.metaKey) && shotId !== '__NEW__') {
+    if (selCol !== col) { selCol = col; selShots = new Set(); }
+    if (selShots.has(shotId)) selShots.delete(shotId); else selShots.add(shotId);
+    dragAnchorIdx = idx;
+  } else {
+    selCol = col; selShots = new Set([shotId]); dragAnchorIdx = idx; isDraggingSel = shotId !== '__NEW__';
+  }
+  syncSelClasses();
+  document.getElementById('selectionStatus').textContent = `已选中 ${selShots.size} 格`;
+};
+window.onCellMouseEnter = (col, shotId) => {
+  if (!isDraggingSel || selCol !== col || dragAnchorIdx < 0 || shotId === '__NEW__') return;
+  const idx = db.shots.findIndex(s => s.id === shotId);
+  const [a, b] = [Math.min(dragAnchorIdx, idx), Math.max(dragAnchorIdx, idx)];
+  selShots = new Set(db.shots.slice(a, b + 1).map(s => s.id));
+  syncSelClasses();
+};
+window.addEventListener('mouseup', () => { isDraggingSel = false; });
+
+function applyPaste(values) {
+  if (!isAdmin() || !selCol || !selShots.size || !values.length) return;
+  const setVal = (shot, raw) => {
+    if (selCol === 'vfx') shot.hasVfx = ['是', '1', 'true', 'y', '特效', '有'].includes(raw.toLowerCase());
+    else if (selCol === 'id') { shot.id = raw; shot.ly.folder = raw; }
+    else shot[selCol] = raw;
+  };
+  if (selCol === 'id' && selShots.has('__NEW__')) {
+    values.forEach(raw => {
+      const id = raw.split(/\t|,/)[0].trim();
+      if (id && !db.shots.some(s => s.id === id)) db.shots.push({ id, note: '', hasVfx: false, imgAssignee: db.members.imgMakers[0] || '张三', vfxAssignee: db.members.vidMakers[0] || '李四', vidAssignee: db.members.vidMakers[0] || '李四', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+    });
+    pushState(); return;
+  }
+  if (values.length > 1 && selShots.size === 1) {
+    const startIdx = db.shots.findIndex(s => s.id === Array.from(selShots)[0]);
+    if (startIdx < 0) return;
+    values.forEach((raw, off) => {
+      if (startIdx + off < db.shots.length) setVal(db.shots[startIdx + off], raw);
+      else if (selCol === 'id' && !db.shots.some(s => s.id === raw)) db.shots.push({ id: raw, note: '', hasVfx: false, imgAssignee: db.members.imgMakers[0] || '张三', vfxAssignee: db.members.vidMakers[0] || '李四', vidAssignee: db.members.vidMakers[0] || '李四', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+    });
+    pushState(); return;
+  }
+  db.shots.filter(s => selShots.has(s.id)).forEach((s, i) => setVal(s, values.length === 1 ? values[0] : values[i % values.length]));
+  pushState();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!isAdmin() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selCol && selShots.size) {
+    internalClip = db.shots.filter(s => selShots.has(s.id)).map(s => selCol === 'vfx' ? (s.hasVfx ? '是' : '否') : s[selCol]);
+    navigator.clipboard?.writeText(internalClip.join('\n')).catch(() => {});
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && selCol && selShots.size && internalClip.length) {
+    setTimeout(() => { if (!window._sysPaste) applyPaste(internalClip); window._sysPaste = false; }, 20);
+  }
+});
+document.addEventListener('paste', (e) => {
+  if (!isAdmin() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || !selCol || !selShots.size) return;
+  const text = e.clipboardData?.getData('text/plain');
+  if (text) { e.preventDefault(); window._sysPaste = true; applyPaste(text.split(/\r?\n/).map(x => x.trim()).filter(Boolean)); }
+});
+
+window.onShotContextMenu = (e, shotId) => {
+  if (!isAdmin()) return;
+  e.preventDefault();
+  ctxTargetShots = (selCol === 'id' && selShots.has(shotId)) ? Array.from(selShots).filter(x => x !== '__NEW__') : [shotId];
+  const m = document.getElementById('shotContextMenu');
+  document.getElementById('ctxDeleteLabel').textContent = `删除选中的 ${ctxTargetShots.length} 个镜头`;
+  m.style.left = `${Math.min(e.clientX, window.innerWidth - 180)}px`; m.style.top = `${Math.min(e.clientY, window.innerHeight - 50)}px`;
+  m.classList.remove('hidden');
+};
+document.getElementById('btnCtxDeleteShots').onclick = () => {
+  const del = new Set(ctxTargetShots);
+  db.shots = db.shots.filter(s => !del.has(s.id)); selShots.clear();
+  document.getElementById('shotContextMenu').classList.add('hidden');
+  pushState();
+};
+document.addEventListener('click', () => document.getElementById('shotContextMenu').classList.add('hidden'));
+
+// ==================== 8. 独立待办浮窗 & 目录与权限管理 ====================
+function renderTodoFloat() {
+  const items = [];
+  db.shots.forEach(s => {
+    const ak = getActiveStageKey(s);
+    if (s.ly.animFixState === 'wait_img_reviewer' && currentRole === db.reviewers.imgReviewer) items.push({ shotId: s.id, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
+    if (s.hasVfx) {
+      const vk = getActiveVfxKey(s);
+      if (vk !== 'done') {
+        const vc = s.vfx[vk];
+        if ((vc.status === 'todo' || vc.status === 'rework') && getAssignee(s, 'vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效·${vk === 'draft' ? '初稿' : '导审'}`, sub: vc.latestComment || '待上传' });
+        if (vc.status === 'pending' && getReviewer('vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
+      }
+    }
+    if (ak !== 'done') {
+      ['image', 'video'].forEach(tk => {
+        const c = s.stages[ak][tk];
+        if ((c.status === 'todo' || c.status === 'rework') && getAssignee(s, tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '待上传' });
+        if ((c.status === 'pending' || c.status === 'wait_confirm') && getReviewer(tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
+      });
+    }
+  });
+  document.getElementById('todoFloatBadge').textContent = items.length;
+  document.getElementById('todoFloatRole').textContent = `(${currentRole})`;
+  document.getElementById('todoFloatBody').innerHTML = items.length === 0 ? `<div style="text-align:center;color:var(--muted);padding:16px;">🎉 暂无待办</div>` : items.map(it => `<div class="sub-card" onclick="${it.type === 'ly' ? `openLyDrawer('${it.shotId}')` : `openTaskDrawer('${it.shotId}','${it.sk}','${it.tk}')`}"><div style="display:flex;justify-content:space-between;font-weight:600;"><span class="mono">${it.shotId}</span><span>${it.label}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${it.sub}</div></div>`).join('');
+}
+
+document.getElementById('btnToggleTodoWin').onclick = () => {
+  if (window.reelDesktop) window.reelDesktop.openTodoWindow();
+  else document.getElementById('todoFloatingWin').classList.toggle('hidden');
+};
+document.getElementById('btnMinTodoWin').onclick = () => document.getElementById('todoFloatBody').classList.toggle('hidden');
+
+function renderManage() {
+  document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
+  document.getElementById('cfgImageRoot').value = db.config.imageRoot;
+  document.getElementById('cfgLyRoot').value = db.config.lyRoot;
+  document.getElementById('cfgEpisode').innerHTML = db.config.episodes.map(e => `<option value="${e}" ${e === db.config.episode ? 'selected' : ''}>${e}</option>`).join('');
+  const adminOpts = (sel) => db.members.admins.map(a => `<option value="${a}" ${a === sel ? 'selected' : ''}>${a}</option>`).join('');
+  document.getElementById('globalImgReviewer').innerHTML = adminOpts(db.reviewers.imgReviewer);
+  document.getElementById('globalVidReviewer').innerHTML = adminOpts(db.reviewers.vidReviewer);
+  const all = [
+    ...db.members.admins.map(n => ({ n, r: 'admin', l: '👑 最高权限' })),
+    ...db.members.imgMakers.map(n => ({ n, r: 'img', l: '🖼 图片制作' })),
+    ...db.members.vidMakers.map(n => ({ n, r: 'vid', l: '🎬 视频/特效' }))
+  ];
+  document.getElementById('memberListWrap').innerHTML = all.map(m => `<div class="sub-card" style="display:flex;justify-content:space-between;align-items:center;cursor:default;"><span><b>${m.n}</b> <span style="color:var(--muted);">${m.l}</span></span><button onclick="removeMember('${m.r}','${m.n}')" style="color:#f87171;">移除</button></div>`).join('');
+}
+
+window.removeMember = (r, n) => {
+  const key = r === 'img' ? 'imgMakers' : (r === 'vid' ? 'vidMakers' : 'admins');
+  if (db.members[key].length <= 1) return showToast('无法移除', '每组至少保留 1 人');
+  db.members[key] = db.members[key].filter(x => x !== n);
+  pushState();
+};
+document.getElementById('btnAddMember').onclick = () => {
+  const n = document.getElementById('newMemberName').value.trim(), r = document.getElementById('newMemberRole').value;
+  if (!n) return;
+  const key = r === 'img' ? 'imgMakers' : (r === 'vid' ? 'vidMakers' : 'admins');
+  if (!db.members[key].includes(n)) db.members[key].push(n);
+  document.getElementById('newMemberName').value = '';
+  pushState();
+};
+document.getElementById('btnSaveConfig').onclick = () => {
+  db.config.videoRoot = document.getElementById('cfgVideoRoot').value.trim();
+  db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
+  db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
+  db.config.episode = document.getElementById('cfgEpisode').value;
+  db.reviewers.imgReviewer = document.getElementById('globalImgReviewer').value;
+  db.reviewers.vidReviewer = document.getElementById('globalVidReviewer').value;
+  pushState({ title: '配置已保存', body: `当前集数：${db.config.episode}` });
+};
+document.getElementById('btnScanEpisodes').onclick = async () => {
+  const r = await fetch('/api/paths/scan-episodes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoRoot: document.getElementById('cfgVideoRoot').value.trim() }) }).then(x => x.json());
+  showToast('扫描完成', r.message || `已识别集数：${r.episodes.join(', ')}`);
+};
+document.getElementById('btnSyncLyEpisode').onclick = async () => {
+  const r = await fetch('/api/ly/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lyRoot: document.getElementById('cfgLyRoot').value.trim(), episode: document.getElementById('cfgEpisode').value }) }).then(x => x.json());
+  showToast('LY 拍屏同步', r.message || `已同步 ${r.synced} 个镜头序列帧`);
+};
+
+// 全局事件
+document.getElementById('roleSelect').onchange = (e) => { currentRole = e.target.value; localStorage.setItem('reelsync_role', currentRole); renderAll(); };
+document.getElementById('btnViewMain').onclick = () => { activePage = 'main'; renderAll(); };
+document.getElementById('btnViewManage').onclick = () => { if (isAdmin()) { activePage = 'manage'; renderAll(); } };
+['Image', 'Vfx', 'Video'].forEach(cap => {
+  const k = cap.toLowerCase();
+  document.getElementById(`dueDate${cap}`).onchange = (e) => { db.deadlines[k] = e.target.value; pushState(); };
+});
+['Ly', 'Vfx', 'ImgMaker', 'ImgComment', 'VidMaker', 'VidComment'].forEach(k => {
+  const fk = k.charAt(0).toLowerCase() + k.slice(1);
+  document.getElementById(`colFilter${k}`).onchange = (e) => { filters[fk] = e.target.value; renderMasterTable(); };
+});
+
+function renderAll() {
+  if (!db) return;
+  updateClock();
+  renderRoleOptions();
+  if (IS_TODO_ONLY) {
+    document.getElementById('topBar').classList.add('hidden');
+    document.getElementById('page-main').classList.add('hidden');
+    document.getElementById('page-manage').classList.add('hidden');
+    const win = document.getElementById('todoFloatingWin');
+    win.classList.remove('hidden'); win.style.position = 'static'; win.style.width = '100%'; win.style.height = '100vh'; win.style.borderRadius = '0';
+    renderTodoFloat();
+    return;
+  }
+  const admin = isAdmin();
+  if (!admin) { selCol = null; selShots.clear(); if (activePage === 'manage') activePage = 'main'; }
+  document.getElementById('permBadge').textContent = admin ? '👑 最高权限（审核人）' : '🔒 受限权限（仅本人上传/返修）';
+  document.getElementById('btnViewManage').classList.toggle('hidden', !admin);
+  document.getElementById('page-main').classList.toggle('hidden', activePage !== 'main');
+  document.getElementById('page-manage').classList.toggle('hidden', activePage !== 'manage');
+  document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${db.config.episode}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
+  renderDeadlines();
+  renderMasterTable();
+  renderTodoFloat();
+  if (activePage === 'manage') renderManage();
+  if (selectedTask) renderDrawer();
+}
+
+connectWS();

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReelSync 镜联 - 多人联动镜头审核工具</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 顶部导航 -->
+  <header id="topBar" class="topbar">
+    <div class="brand">
+      <div style="width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#38bdf8,#f59e0b,#a855f7);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;">R</div>
+      <div>
+        <div class="brand-title">
+          <span>ReelSync 镜联</span>
+          <span id="permBadge" class="badge b-green">👑 最高权限</span>
+          <span id="bjClock" class="badge b-muted mono">北京时间加载中...</span>
+          <span id="wsStatus" class="badge b-green">● 已联机</span>
+        </div>
+        <div id="headerPathSummary" class="brand-sub mono">视频：Z:\VideoRoot\EP401\[MP4|FIX]\镜头号.mp4 ｜ 图片：Z:\ImageRoot\制作人\阶段\镜头号_1.png</div>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <span style="color:var(--muted);font-size:12px;">当前身份：</span>
+      <select id="roleSelect"></select>
+      <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
+      <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
+      <button id="btnViewManage">⚙ 目录与权限</button>
+    </div>
+  </header>
+
+  <!-- 镜头主页 -->
+  <main id="page-main" class="container">
+    <!-- 顶部三格全局北京时间周期 -->
+    <div class="grid-3">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div><div style="font-weight:600;color:#60a5fa;">🖼 图片周期（全员一致）</div><div id="dueMetaImage" style="font-size:11px;margin-top:2px;"></div></div>
+        <input id="dueDateImage" type="date" class="mono" />
+      </div>
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div><div style="font-weight:600;color:#fbbf24;">✨ 特效周期（全员一致）</div><div id="dueMetaVfx" style="font-size:11px;margin-top:2px;"></div></div>
+        <input id="dueDateVfx" type="date" class="mono" />
+      </div>
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div><div style="font-weight:600;color:#c084fc;">🎬 混制周期（全员一致）</div><div id="dueMetaVideo" style="font-size:11px;margin-top:2px;"></div></div>
+        <input id="dueDateVideo" type="date" class="mono" />
+      </div>
+    </div>
+
+    <!-- Excel 快捷提示条 -->
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);padding:0 4px;">
+      <span>💡 最高权限支持 Excel 式多选单元格 <b>Ctrl+C / Ctrl+V</b>（单选起始格自动向下顺序粘贴）及镜头号<b>右键多选删除</b>；组员格子已锁定。</span>
+      <span id="selectionStatus" class="mono" style="color:#60a5fa;"></span>
+    </div>
+
+    <!-- 主页全局分配表 -->
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:96px;">镜头号<div style="font-weight:400;font-size:10px;margin-top:4px;">当前阶段</div></th>
+            <th style="width:140px;">📝 备注<div style="font-weight:400;font-size:10px;margin-top:4px;">注意事项</div></th>
+            <th style="width:150px;">🎞 LY 拍屏<div style="margin-top:4px;"><select id="colFilterLy" style="width:100%;"><option value="">全部</option><option value="fix">需返修/待确认</option></select></div></th>
+            <th style="width:90px;color:#fbbf24;">✨ 特效<div style="margin-top:4px;"><select id="colFilterVfx" style="width:100%;"><option value="">全部</option><option value="yes">仅特效</option><option value="no">非特效</option></select></div></th>
+            <th class="col-maker" style="color:#60a5fa;">🖼 图片制作<div style="margin-top:4px;"><select id="colFilterImgMaker" style="width:100%;"></select></div></th>
+            <th style="min-width:230px;color:#60a5fa;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span>🖼 图片审核 & 最新意见</span>
+                <select id="colFilterImgComment"><option value="">全部</option><option value="has">有意见</option><option value="none">无意见</option><option value="unapproved">未通过</option><option value="rework">返修/退回</option></select>
+              </div>
+            </th>
+            <th class="col-maker" style="color:#c084fc;">🎬 视频制作<div style="margin-top:4px;"><select id="colFilterVidMaker" style="width:100%;"></select></div></th>
+            <th style="min-width:240px;color:#c084fc;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span>🎬 视频审核（含特效）</span>
+                <select id="colFilterVidComment"><option value="">全部</option><option value="has">有意见</option><option value="none">无意见</option><option value="unapproved">未通过</option></select>
+              </div>
+            </th>
+          </tr>
+        </thead>
+        <tbody id="masterTableBody"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <!-- 目录与权限管理页 -->
+  <section id="page-manage" class="container hidden">
+    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;">
+        <span style="font-weight:700;font-size:14px;">📁 共享盘目录与多集自动识别（不分大小写识别 MP4 / FIX）</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btnScanEpisodes">🔍 扫描视频总目录集数</button>
+          <button id="btnSyncLyEpisode" class="btn-primary">🔄 一键同步本集 LY 拍屏</button>
+        </div>
+      </div>
+      <div class="grid-4">
+        <label>🎬 视频总目录<input id="cfgVideoRoot" type="text" class="mono" style="width:100%;margin-top:4px;" /></label>
+        <label>📺 当前集数<select id="cfgEpisode" class="mono" style="width:100%;margin-top:4px;"></select></label>
+        <label>🖼 图片总目录<input id="cfgImageRoot" type="text" class="mono" style="width:100%;margin-top:4px;" /></label>
+        <label>🎞 LY 拍屏总目录<input id="cfgLyRoot" type="text" class="mono" style="width:100%;margin-top:4px;" /></label>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding-top:4px;">
+        <label>🖼 全局图片审核人：<select id="globalImgReviewer"></select></label>
+        <label>🎬 全局视频审核人：<select id="globalVidReviewer"></select></label>
+        <button id="btnSaveConfig" class="btn-success">保存目录与审核人配置</button>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（仅最高权限）</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="newMemberName" type="text" placeholder="输入成员姓名" style="width:180px;" />
+        <select id="newMemberRole">
+          <option value="img">🖼 图片制作人（受限）</option>
+          <option value="vid">🎬 视频/特效制作人（受限）</option>
+          <option value="admin">👑 审核人（最高权限）</option>
+        </select>
+        <button id="btnAddMember" class="btn-primary">+ 添加成员</button>
+      </div>
+      <div id="memberListWrap" class="grid-3"></div>
+    </div>
+  </section>
+
+  <!-- 独立置顶待办浮窗（在 Electron 中可作为原生 alwaysOnTop 独立窗口打开） -->
+  <div id="todoFloatingWin" class="todo-float hidden">
+    <div id="todoFloatHeader" class="todo-float-hdr">
+      <span>📌 桌面置顶待办 <span id="todoFloatRole" style="color:var(--muted);font-weight:400;"></span></span>
+      <div style="display:flex;gap:4px;">
+        <button id="btnMinTodoWin" style="padding:2px 6px;">—</button>
+        <button onclick="document.getElementById('todoFloatingWin').classList.add('hidden')" style="padding:2px 6px;">✕</button>
+      </div>
+    </div>
+    <div id="todoFloatBody" class="todo-float-body"></div>
+  </div>
+
+  <!-- 镜头号右键删除菜单 -->
+  <div id="shotContextMenu" class="ctx-menu hidden">
+    <button id="btnCtxDeleteShots" style="width:100%;text-align:left;color:#f87171;border:none;background:transparent;">🗑 <span id="ctxDeleteLabel">删除选中镜头</span></button>
+  </div>
+
+  <!-- 右侧滑出侧边审核窗 -->
+  <div id="drawerOverlay" class="overlay hidden" onclick="closeDrawer()"></div>
+  <aside id="sideDrawer" class="drawer hidden">
+    <div class="drawer-hdr">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong id="dwShotId" class="mono">SC01_001</strong>
+        <span id="dwStageLabel" class="badge b-muted">初稿 · 图片</span>
+        <span id="dwStatusBadge"></span>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button id="btnToggleCompare" class="hidden">🔀 双屏对比 LY</button>
+        <button onclick="closeDrawer()">✕ 关闭</button>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <div id="dwPathBar" class="mono" style="font-size:11px;color:var(--muted);background:var(--bg);padding:6px 8px;border-radius:6px;border:1px solid var(--border);word-break:break-all;"></div>
+      <div id="dwDeferredBox" class="hidden" style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.4);border-radius:8px;padding:8px;">
+        <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">📌 保留问题清单（延后至审片/导审解决）</div>
+        <div id="dwDeferredList" style="display:flex;flex-direction:column;gap:4px;"></div>
+      </div>
+      <div id="visualGrid" class="grid-1" style="display:grid;gap:10px;">
+        <div id="lyPane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;justify-content:space-between;font-weight:600;"><span>🎞 LY 拍屏序列帧</span><span id="lyFrameCounter" class="mono" style="color:#60a5fa;">F001</span></div>
+          <div id="lyFixFlowBox" class="hidden"></div>
+          <canvas id="lyCanvas" width="460" height="240" style="width:100%;border-radius:6px;border:1px solid var(--border);cursor:grab;" draggable="true"></canvas>
+          <div style="display:flex;justify-content:space-between;gap:6px;">
+            <div style="display:flex;gap:4px;"><button id="btnLyPlay" class="btn-primary">▶ 播放</button><button id="btnLyPrev">◀</button><button id="btnLyNext">▶</button></div>
+            <button id="btnMarkLyFrame" class="btn-warn">📌 标记当前帧</button>
+          </div>
+          <input id="lyScrubber" type="range" min="1" max="48" value="1" />
+          <div id="lyMarkedList" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
+        </div>
+        <div id="reviewPane" style="display:flex;flex-direction:column;gap:8px;">
+          <div id="multiImageBar" class="hidden" style="display:flex;gap:6px;overflow-x:auto;"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-size:11px;color:var(--muted);">按住鼠标左键可直接画红圈批注</span>
+            <div style="display:flex;gap:4px;">
+              <button id="btnDragOriginal" draggable="true">✋ 拖出原图</button>
+              <button id="btnUndoDraw">撤销</button>
+              <button id="btnClearDraw">清空</button>
+            </div>
+          </div>
+          <canvas id="reviewCanvas" width="520" height="270" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair;"></canvas>
+        </div>
+      </div>
+      <div id="dwActionPanel" class="card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;"></div>
+      <div id="dwHistoryWrap" style="display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;justify-content:space-between;font-weight:600;"><span>意见与流转记录</span><span id="dwAssigneeInfo" style="color:var(--muted);font-weight:400;"></span></div>
+        <div id="dwHistoryList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 悬停放大 & 全屏点击放大 & Toast -->
+  <div id="hoverImgPreview" class="hover-preview hidden"><img id="hoverImgEl" src="" /></div>
+  <div id="clickImgModal" class="lightbox hidden" onclick="this.classList.add('hidden')"><img id="clickImgEl" src="" onclick="event.stopPropagation()" /></div>
+  <div id="toastContainer" class="toasts"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

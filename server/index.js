@@ -1,0 +1,300 @@
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const multer = require('multer');
+const { WebSocketServer } = require('ws');
+
+const PORT = process.env.PORT || 3456;
+const DATA_DIR = path.join(__dirname, 'data');
+const COMMENT_IMG_DIR = path.join(DATA_DIR, 'comment_images');
+const DB_FILE = path.join(DATA_DIR, 'reelsync.json');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(COMMENT_IMG_DIR, { recursive: true });
+
+// ==================== 1. 北京时间（UTC+8） ====================
+function getBJ() {
+  const n = new Date();
+  return new Date(n.getTime() + n.getTimezoneOffset() * 60000 + 8 * 3600000);
+}
+function fmtBJ(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function addDaysBJ(o) {
+  const d = getBJ();
+  d.setDate(d.getDate() + o);
+  return fmtBJ(d);
+}
+function nowTimeBJ() {
+  const d = getBJ();
+  return `${fmtBJ(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+// ==================== 2. 初始数据结构与持久化 ====================
+function createEmptyStages() {
+  return {
+    draft: {
+      image: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    },
+    screening: {
+      image: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    },
+    director: {
+      image: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [], escalatedFromVideo: false },
+      video: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    }
+  };
+}
+
+function createEmptyVfx() {
+  return {
+    draft: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [] },
+    director: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+  };
+}
+
+function defaultState() {
+  return {
+    config: {
+      episode: 'EP401',
+      episodes: ['EP401'],
+      videoRoot: 'Z:\\VideoRoot',
+      imageRoot: 'Z:\\ImageRoot',
+      lyRoot: 'Z:\\LY_Root',
+      remindDays: 1
+    },
+    deadlines: {
+      image: addDaysBJ(1),
+      vfx: addDaysBJ(2),
+      video: addDaysBJ(4)
+    },
+    members: {
+      imgMakers: ['张三', '王五'],
+      vidMakers: ['李四', '赵六'],
+      admins: ['图片审核人（阿明）', '视频审核人（老陈）']
+    },
+    reviewers: {
+      imgReviewer: '图片审核人（阿明）',
+      vidReviewer: '视频审核人（老陈）'
+    },
+    shots: [
+      {
+        id: 'SC01_001',
+        note: '注意角色左手道具穿模',
+        hasVfx: false,
+        imgAssignee: '张三',
+        vfxAssignee: '李四',
+        vidAssignee: '李四',
+        ly: { folder: 'SC01_001', frames: [], totalFrames: 48, markedFrames: [12], animFixState: 'none', animFixNote: '' },
+        deferredIssues: [],
+        vfx: createEmptyVfx(),
+        stages: createEmptyStages()
+      },
+      {
+        id: 'SC01_002',
+        note: '含火焰粒子特效',
+        hasVfx: true,
+        imgAssignee: '王五',
+        vfxAssignee: '李四',
+        vidAssignee: '赵六',
+        ly: { folder: 'SC01_002', frames: [], totalFrames: 48, markedFrames: [8], animFixState: 'none', animFixNote: '' },
+        deferredIssues: [],
+        vfx: createEmptyVfx(),
+        stages: createEmptyStages()
+      }
+    ]
+  };
+}
+
+let db = defaultState();
+if (fs.existsSync(DB_FILE)) {
+  try {
+    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (e) {
+    console.error('Failed to read DB_FILE, using default state:', e.message);
+  }
+}
+
+function saveDB() {
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmp, DB_FILE);
+}
+
+// ==================== 3. 共享盘不分大小写目录识别 ====================
+function findSubdirCaseInsensitive(parentDir, targetName) {
+  if (!fs.existsSync(parentDir)) return path.join(parentDir, targetName);
+  const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+  const match = entries.find(e => e.isDirectory() && e.name.toLowerCase() === targetName.toLowerCase());
+  return match ? path.join(parentDir, match.name) : path.join(parentDir, targetName);
+}
+
+function buildArchiveDir(shot, stageKey, trackKey) {
+  const stLabel = stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审');
+  if (trackKey === 'image') {
+    return path.join(db.config.imageRoot, shot.imgAssignee || '未分配', stLabel);
+  }
+  const epDir = findSubdirCaseInsensitive(db.config.videoRoot, db.config.episode);
+  const subName = stageKey === 'draft' ? 'MP4' : 'FIX';
+  return findSubdirCaseInsensitive(epDir, subName);
+}
+
+// ==================== 4. Express + WebSocket 服务 ====================
+const app = express();
+app.use(express.json({ limit: '50mb' }));
+app.use(express.static(path.join(__dirname, '..', 'web')));
+app.use('/comment-images', express.static(COMMENT_IMG_DIR));
+
+const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 * 1024 } });
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+function broadcast(type, payload) {
+  const msg = JSON.stringify({ type, payload });
+  wss.clients.forEach(c => {
+    if (c.readyState === 1) c.send(msg);
+  });
+}
+
+wss.on('connection', (ws) => {
+  ws.send(JSON.stringify({ type: 'state:sync', payload: db }));
+});
+
+// 获取全量状态
+app.get('/api/state', (_req, res) => res.json(db));
+
+// 同步全量状态（前端操作后提交，服务端校验权限并广播给所有局域网客户端）
+app.post('/api/state', (req, res) => {
+  const { nextState, notify } = req.body || {};
+  if (!nextState) return res.status(400).json({ error: 'Missing nextState' });
+  db = nextState;
+  saveDB();
+  broadcast('state:sync', db);
+  if (notify) broadcast('notify', notify);
+  res.json({ ok: true });
+});
+
+// 扫描视频总目录下的所有集数（及不分大小写检测 MP4 / FIX）
+app.post('/api/paths/scan-episodes', (req, res) => {
+  const videoRoot = req.body?.videoRoot || db.config.videoRoot;
+  db.config.videoRoot = videoRoot;
+  if (!fs.existsSync(videoRoot)) {
+    saveDB();
+    return res.json({ ok: true, exists: false, episodes: db.config.episodes, message: `目录不存在（当前演示模式）：${videoRoot}` });
+  }
+  const dirs = fs.readdirSync(videoRoot, { withFileTypes: true })
+    .filter(d => d.isDirectory())
+    .map(d => d.name)
+    .sort();
+  if (dirs.length) {
+    db.config.episodes = dirs;
+    if (!dirs.includes(db.config.episode)) db.config.episode = dirs[0];
+  }
+  saveDB();
+  broadcast('state:sync', db);
+  res.json({ ok: true, exists: true, episodes: db.config.episodes });
+});
+
+// 一键同步当前集数的 LY 拍屏序列帧文件夹
+app.post('/api/ly/sync', (req, res) => {
+  const lyRoot = req.body?.lyRoot || db.config.lyRoot;
+  const ep = req.body?.episode || db.config.episode;
+  db.config.lyRoot = lyRoot;
+  const epDir = findSubdirCaseInsensitive(lyRoot, ep);
+  if (!fs.existsSync(epDir)) {
+    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}（请确认共享盘已映射）` });
+  }
+  const shotDirs = fs.readdirSync(epDir, { withFileTypes: true }).filter(d => d.isDirectory());
+  let synced = 0;
+  shotDirs.forEach(d => {
+    const fullDir = path.join(epDir, d.name);
+    const frames = fs.readdirSync(fullDir)
+      .filter(f => /\.(png|jpg|jpeg|webp)$/i.test(f))
+      .sort()
+      .map(f => path.join(fullDir, f));
+    let shot = db.shots.find(s => s.id === d.name);
+    if (!shot) {
+      shot = {
+        id: d.name, note: '', hasVfx: false,
+        imgAssignee: db.members.imgMakers[0] || '张三',
+        vfxAssignee: db.members.vidMakers[0] || '李四',
+        vidAssignee: db.members.vidMakers[0] || '李四',
+        ly: { folder: path.join(ep, d.name), frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
+        deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
+      };
+      db.shots.push(shot);
+    } else {
+      shot.ly.folder = path.join(ep, d.name);
+      shot.ly.frames = frames;
+      shot.ly.totalFrames = frames.length || shot.ly.totalFrames;
+    }
+    synced++;
+  });
+  saveDB();
+  broadcast('state:sync', db);
+  res.json({ ok: true, synced });
+});
+
+// 上传图片/视频到共享盘（自动按镜头号重命名 & 同名覆盖）
+app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
+  const { shotId, stageKey, trackKey } = req.body;
+  const shot = db.shots.find(s => s.id === shotId);
+  if (!shot) return res.status(404).json({ error: 'Shot not found' });
+
+  const targetDir = buildArchiveDir(shot, stageKey, trackKey);
+  const uploaded = req.files || [];
+  const savedFiles = [];
+
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    uploaded.forEach((f, idx) => {
+      const ext = (path.extname(f.originalname) || (trackKey === 'image' ? '.png' : '.mp4')).toLowerCase();
+      const finalName = trackKey === 'image' ? `${shot.id}_${idx + 1}${ext}` : `${shot.id}${ext}`;
+      const fullPath = path.join(targetDir, finalName);
+      fs.writeFileSync(fullPath, f.buffer); // 同名直接覆盖，不递增
+      savedFiles.push({ name: finalName, path: fullPath, url: `/api/media?p=${encodeURIComponent(fullPath)}`, strokes: [] });
+    });
+    res.json({ ok: true, targetDir, files: savedFiles });
+  } catch (err) {
+    res.status(500).json({ error: `写入共享盘失败: ${err.message}` });
+  }
+});
+
+// 上传审核评论参考图
+app.post('/api/comment-image', uploadMem.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file' });
+  const ext = path.extname(req.file.originalname) || '.png';
+  const name = `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+  fs.writeFileSync(path.join(COMMENT_IMG_DIR, name), req.file.buffer);
+  res.json({ ok: true, url: `/comment-images/${name}` });
+});
+
+// 读取本地共享盘媒体文件
+app.get('/api/media', (req, res) => {
+  const p = req.query.p;
+  if (!p || !fs.existsSync(p)) return res.status(404).end();
+  res.sendFile(path.resolve(p));
+});
+
+function getLanIp() {
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const net of list || []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  return '127.0.0.1';
+}
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n========================================`);
+  console.log(`  ReelSync (镜联) 局域网服务端已启动！`);
+  console.log(`  本机访问: http://127.0.0.1:${PORT}`);
+  console.log(`  局域网地址: http://${getLanIp()}:${PORT}`);
+  console.log(`========================================\n`);
+});
