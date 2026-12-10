@@ -20,13 +20,13 @@
       <div id="headerPathSummary" class="hidden"></div>
     </div>
     <div class="nav-actions" style="position:relative;">
-      <button id="btnToggleTodoWin" class="btn-warn" style="padding:4px 8px;">📌 <span id="todoFloatBadge" class="badge b-red">0</span></button>
-      <span id="currentUserLabel" class="badge b-blue">👤 未登录</span>
-      <button id="btnGearMenu" title="设置与更多" style="padding:4px 9px;font-size:14px;">⚙ <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
+      <button id="btnToggleTodoWin" class="btn-warn" style="padding:4px 8px;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg> <span id="todoFloatBadge" class="badge b-red">0</span></button>
+      <span id="currentUserLabel" class="badge b-blue"><svg class="ico" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> 未登录</span>
+      <button id="btnGearMenu" title="设置与更多" style="padding:4px 9px;font-size:14px;"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
       <div id="gearDropdown" class="ctx-menu hidden" style="right:0;top:36px;min-width:140px;display:flex;flex-direction:column;gap:2px;">
-        <button id="btnViewManage" style="width:100%;text-align:left;border:none;background:transparent;">⚙ 管理</button>
-        <button id="btnCheckUpdate" style="width:100%;text-align:left;border:none;background:transparent;">🔄 检测更新</button>
-        <button id="btnLogout" style="width:100%;text-align:left;border:none;background:transparent;color:#f87171;">🚪 退出登录</button>
+        <button id="btnViewManage" style="width:100%;text-align:left;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> 管理</button>
+        <button id="btnCheckUpdate" style="width:100%;text-align:left;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 检测更新</button>
+        <button id="btnLogout" style="width:100%;text-align:left;border:none;background:transparent;color:#f87171;"><svg class="ico" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg> 退出登录</button>
       </div>
     </div>
   </header>
@@ -38,7 +38,7 @@
         <div style="font-size:16px;font-weight:700;">🔐 ReelSync 镜联</div>
         <div style="display:flex;align-items:center;gap:6px;">
           <span id="loginHostStatus" class="badge b-green" style="cursor:pointer;" title="主机连接状态">● 已连主机</span>
-          <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;">🔄 检测更新</button>
+          <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 检测更新</button>
         </div>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
@@ -76,7 +76,7 @@
     <!-- 左侧集数切换栏（可折叠隐藏） -->
     <aside id="epSidebar" class="ep-sidebar">
       <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:6px;border-bottom:1px solid var(--border);">
-        <span style="font-weight:700;font-size:13px;">📺 集数 <span id="epCountBadge" class="badge b-muted">0</span></span>
+        <span style="font-weight:700;font-size:13px;"><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg> 集数 <span id="epCountBadge" class="badge b-muted">0</span></span>
         <button id="btnHideEpSidebar" title="隐藏侧边栏" style="padding:2px 6px;font-size:11px;">◀</button>
       </div>
       <input id="epSearchInput" type="search" autocomplete="off" placeholder="🔍 搜索集数..." style="width:100%;padding:5px 7px;" />
@@ -89,20 +89,20 @@
     <!-- 右侧主内容区 -->
     <div class="main-content">
       <div id="epShowBar" class="hidden" style="display:flex;align-items:center;gap:8px;">
-        <button id="btnShowEpSidebar" class="btn-primary" style="padding:4px 10px;">📺 展开集数栏</button>
+        <button id="btnShowEpSidebar" class="btn-primary" style="padding:4px 10px;"><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg> 展开集数栏</button>
       </div>
       <!-- 顶部三格北京时间周期 -->
       <div class="grid-3">
         <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
-          <div><div style="font-weight:600;color:#60a5fa;">🖼 图片周期</div><div id="dueMetaImage" style="font-size:11px;margin-top:2px;"></div></div>
+          <div><div style="font-weight:600;color:#60a5fa;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片周期</div><div id="dueMetaImage" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateImage" type="date" class="mono" />
         </div>
         <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
-          <div><div style="font-weight:600;color:#fbbf24;">✨ 特效周期</div><div id="dueMetaVfx" style="font-size:11px;margin-top:2px;"></div></div>
+          <div><div style="font-weight:600;color:#fbbf24;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg> 特效周期</div><div id="dueMetaVfx" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateVfx" type="date" class="mono" />
         </div>
         <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;">
-          <div><div style="font-weight:600;color:#c084fc;">🎬 混制周期</div><div id="dueMetaVideo" style="font-size:11px;margin-top:2px;"></div></div>
+          <div><div style="font-weight:600;color:#c084fc;"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 混制周期</div><div id="dueMetaVideo" style="font-size:11px;margin-top:2px;"></div></div>
           <input id="dueDateVideo" type="date" class="mono" />
         </div>
       </div>
@@ -125,11 +125,11 @@
           <thead>
             <tr>
               <th style="width:155px;cursor:pointer;" onclick="openColFilter(event,'vfx')">镜头号 <span id="fBadge_vfx" class="badge b-amber hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
-              <th style="width:140px;cursor:pointer;" onclick="openColFilter(event,'ly')">🎞 LY 拍屏 <span id="fBadge_ly" class="badge b-amber hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
-              <th class="col-maker" style="color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgMaker')">🖼 图片制作 <span id="fBadge_imgMaker" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
-              <th style="min-width:230px;color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgComment')">🖼 图片审核 <span id="fBadge_imgComment" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
-              <th class="col-maker" style="color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidMaker')">🎬 视频制作 <span id="fBadge_vidMaker" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
-              <th style="min-width:240px;color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidComment')">🎬 视频审核 <span id="fBadge_vidComment" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="width:140px;cursor:pointer;" onclick="openColFilter(event,'ly')"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> LY 拍屏 <span id="fBadge_ly" class="badge b-amber hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th class="col-maker" style="color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgMaker')"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片制作 <span id="fBadge_imgMaker" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="min-width:230px;color:#60a5fa;cursor:pointer;" onclick="openColFilter(event,'imgComment')"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片审核 <span id="fBadge_imgComment" class="badge b-blue hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th class="col-maker" style="color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidMaker')"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 视频制作 <span id="fBadge_vidMaker" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
+              <th style="min-width:240px;color:#c084fc;cursor:pointer;" onclick="openColFilter(event,'vidComment')"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 视频审核 <span id="fBadge_vidComment" class="badge b-purple hidden" style="padding:1px 5px;font-size:10px;">●</span></th>
             </tr>
           </thead>
           <tbody id="masterTableBody"></tbody>
@@ -142,28 +142,28 @@
   <section id="page-manage" class="container hidden">
     <!-- 个人本地图片备份目录（所有成员均可自行设置） -->
     <div id="localBackupCard" class="card" style="display:flex;flex-direction:column;gap:8px;">
-      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;">💾 我的本地图片备份目录（上传到共享盘时自动在本地同步保存一份，按「制作人/阶段/镜头号_1.png」命名）</div>
+      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> 我的本地图片备份目录（上传到共享盘时自动在本地同步保存一份，按「制作人/阶段/镜头号_1.png」命名）</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <input id="cfgLocalImageDir" type="text" placeholder="留空则不本地备份，例如 D:\MyWork\Images" class="mono" style="flex:1;min-width:260px;" />
-        <button onclick="pickDirInto('cfgLocalImageDir')" title="选择文件夹">📂</button>
+        <button onclick="pickDirInto('cfgLocalImageDir')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
         <button id="btnSaveLocalDir" class="btn-primary">保存本地目录</button>
       </div>
     </div>
 
     <div id="sharedDirCard" class="card" style="display:flex;flex-direction:column;gap:10px;">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;flex-wrap:wrap;gap:8px;">
-        <span style="font-weight:700;font-size:14px;">📁 共享盘总目录（当前自动识别集数：<b id="manageActiveEp" class="mono" style="color:#60a5fa;">EP401</b>）</span>
+        <span style="font-weight:700;font-size:14px;"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> 共享盘总目录（当前自动识别集数：<b id="manageActiveEp" class="mono" style="color:#60a5fa;">EP401</b>）</span>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="btnOpenConfigFile">📄 打开配置文件</button>
           <button id="btnScanEpisodes">🔍 扫描视频总目录集数</button>
-          <button id="btnSyncLyEpisode" class="btn-primary">🔄 一键同步本集 LY 拍屏</button>
+          <button id="btnSyncLyEpisode" class="btn-primary"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 一键同步本集 LY 拍屏</button>
         </div>
       </div>
       <div class="grid-4">
-        <label>🎬 视频总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgVideoRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgVideoRoot')" title="选择文件夹">📂</button></div></label>
-        <label>🖼 图片总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgImageRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgImageRoot')" title="选择文件夹">📂</button></div></label>
-        <label>🎞 LY 拍屏总目录（填到 Shot）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgLyRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgLyRoot')" title="选择文件夹">📂</button></div></label>
-        <label>🗂 历史版本备份目录（自选路径）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgHistoryRoot" type="text" placeholder="留空不存历史版" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgHistoryRoot')" title="选择文件夹">📂</button></div></label>
+        <label><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 视频总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgVideoRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgVideoRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
+        <label><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgImageRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgImageRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
+        <label><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> LY 拍屏总目录（填到 Shot）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgLyRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgLyRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
+        <label><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg> 历史版本备份目录（自选路径）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgHistoryRoot" type="text" placeholder="留空不存历史版" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgHistoryRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
       </div>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding-top:4px;">
         <button id="btnSaveConfig" class="btn-success">保存共享盘目录配置</button>
@@ -171,7 +171,7 @@
     </div>
 
     <div id="memberPermCard" class="card" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（新注册默认组员权限，批准后在此勾选提升为图片组长 / 视频组长 / 总权限）</div>
+      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;"><svg class="ico" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> 人员与权限管理（新注册默认组员权限，批准后在此勾选提升为图片组长 / 视频组长 / 总权限）</div>
       <div id="pendingRegBox" class="hidden" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">
         <div style="font-weight:700;color:#fbbf24;">🔔 待审批的新成员注册申请（实时推送）</div>
         <div id="pendingRegList" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -193,11 +193,11 @@
               <th>手机号（登录账号）</th>
               <th>密码</th>
               <th style="text-align:center;color:#fbbf24;">👑 总权限</th>
-              <th style="text-align:center;color:#60a5fa;">🖼 图片制作</th>
-              <th style="text-align:center;color:#60a5fa;">🖼 图片组长（审核）</th>
-              <th style="text-align:center;color:#c084fc;">🎬 视频/特效制作</th>
-              <th style="text-align:center;color:#c084fc;">🎬 视频组长（审核）</th>
-              <th style="text-align:center;">⚙ 管理/删改</th>
+              <th style="text-align:center;color:#60a5fa;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片制作</th>
+              <th style="text-align:center;color:#60a5fa;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片组长（审核）</th>
+              <th style="text-align:center;color:#c084fc;"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 视频/特效制作</th>
+              <th style="text-align:center;color:#c084fc;"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 视频组长（审核）</th>
+              <th style="text-align:center;"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> 管理/删改</th>
               <th style="text-align:center;">操作</th>
             </tr>
           </thead>
@@ -210,7 +210,7 @@
   <!-- 独立置顶待办浮窗（在 Electron 中可作为原生 alwaysOnTop 独立窗口打开） -->
   <div id="todoFloatingWin" class="todo-float hidden">
     <div id="todoFloatHeader" class="todo-float-hdr">
-      <span>📌 桌面置顶待办 <span id="todoFloatRole" style="color:var(--muted);font-weight:400;"></span></span>
+      <span><svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg> 桌面置顶待办 <span id="todoFloatRole" style="color:var(--muted);font-weight:400;"></span></span>
       <div style="display:flex;gap:4px;">
         <button id="btnMinTodoWin" style="padding:2px 6px;">—</button>
         <button id="btnCloseTodoWin" onclick="closeTodoWin()" style="padding:2px 6px;">✕</button>
@@ -221,9 +221,9 @@
 
   <!-- 镜头号右键批量菜单 -->
   <div id="shotContextMenu" class="ctx-menu hidden" style="display:flex;flex-direction:column;gap:2px;">
-    <button id="btnCtxSetVfxOn" style="width:100%;text-align:left;color:#fbbf24;border:none;background:transparent;">✨ 批量标记为特效</button>
+    <button id="btnCtxSetVfxOn" style="width:100%;text-align:left;color:#fbbf24;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg> 批量标记为特效</button>
     <button id="btnCtxSetVfxOff" style="width:100%;text-align:left;color:var(--muted);border:none;background:transparent;">✕ 批量取消特效</button>
-    <button id="btnCtxDeleteShots" style="width:100%;text-align:left;color:#f87171;border:none;background:transparent;">🗑 <span id="ctxDeleteLabel">删除选中镜头</span></button>
+    <button id="btnCtxDeleteShots" style="width:100%;text-align:left;color:#f87171;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg> <span id="ctxDeleteLabel">删除选中镜头</span></button>
   </div>
 
   <!-- 右侧滑出侧边审核窗 -->
@@ -241,8 +241,8 @@
       <div style="display:flex;gap:4px;flex-wrap:wrap;">
         <button id="btnPrevVersion" class="hidden" style="padding:3px 7px;">⏮ 上一版</button>
         <button id="btnBackCurVersion" class="btn-warn hidden" style="padding:3px 7px;">⏭ 回到当前版</button>
-        <button id="btnCompareVersion" class="hidden" style="padding:3px 7px;">🔀 对比上一版</button>
-        <button id="btnToggleCompare" class="hidden" style="padding:3px 7px;">🎞 对比 LY</button>
+        <button id="btnCompareVersion" class="hidden" style="padding:3px 7px;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="22"/></svg> 对比上一版</button>
+        <button id="btnToggleCompare" class="hidden" style="padding:3px 7px;"><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> 对比 LY</button>
         <button onclick="closeDrawer()" style="padding:3px 7px;">✕</button>
       </div>
     </div>
@@ -253,7 +253,7 @@
         <div id="dwPrevNotesList" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
       <div id="dwDeferredBox" class="hidden" style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.4);border-radius:8px;padding:8px;">
-        <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">📌 保留问题清单（延后至审片/导审解决）</div>
+        <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg> 保留问题清单（延后至审片/导审解决）</div>
         <div id="dwDeferredList" style="display:flex;flex-direction:column;gap:4px;"></div>
       </div>
       <!-- 版本对比双屏区（图片：左旧右新 + 按住看旧版；视频：同步播放 + 以此处对齐） -->
@@ -273,8 +273,8 @@
                   <span id="lyFrameCounter" class="mono" style="font-size:11px;color:#e2e8f0;margin-left:4px;">F001</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:4px;">
-                  <button id="btnMarkLyFrame" class="btn-warn" title="标记当前帧" style="padding:2px 6px;font-size:11px;">📌</button>
-                  <button id="btnLyFullscreen" title="全屏放大" style="padding:2px 7px;font-size:12px;background:rgba(30,37,48,0.85);">⛶</button>
+                  <button id="btnMarkLyFrame" class="btn-warn" title="标记当前帧" style="padding:2px 6px;font-size:11px;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg></button>
+                  <button id="btnLyFullscreen" title="全屏放大" style="padding:2px 7px;font-size:12px;background:rgba(30,37,48,0.85);"><svg class="ico" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
                 </div>
               </div>
             </div>
@@ -286,8 +286,8 @@
             <span id="reviewCanvasHint" style="font-size:11px;color:var(--muted);">按住鼠标左键可直接画红圈批注</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
               
-              <button id="btnDragOriginal" draggable="true">✋ 拖出原图</button>
-              <button id="btnDeleteCurFile" style="color:#f87171;">🗑 删除当前文件</button>
+              <button id="btnDragOriginal" draggable="true"><svg class="ico" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 1 1 4 0"/></svg> 拖出原图</button>
+              <button id="btnDeleteCurFile" style="color:#f87171;"><svg class="ico" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg> 删除当前文件</button>
               <button id="btnUndoDraw">撤销</button>
               <button id="btnClearDraw">清空批注</button>
             </div>
@@ -315,7 +315,7 @@
   <!-- 新建集数弹窗 -->
   <div id="newEpModal" class="lightbox hidden" style="z-index:92;" onclick="this.classList.add('hidden')">
     <div class="card" style="width:320px;max-width:90vw;display:flex;flex-direction:column;gap:10px;" onclick="event.stopPropagation()">
-      <div style="font-weight:700;font-size:14px;">📺 新建集数</div>
+      <div style="font-weight:700;font-size:14px;"><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg> 新建集数</div>
       <input id="newEpName" type="text" placeholder="输入集数名，例如 EP0405" class="mono" style="width:100%;padding:8px;" />
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button onclick="document.getElementById('newEpModal').classList.add('hidden')">取消</button>

@@ -25,6 +25,9 @@ body {
 }
 .hidden { display: none !important; }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.ico { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; fill: none; flex-shrink: 0; vertical-align: -2px; display: inline-block; }
+button, th, .badge { display: inline-flex; align-items: center; gap: 5px; }
+th { display: table-cell; }
 
 /* Header */
 .topbar {
