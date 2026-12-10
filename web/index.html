@@ -27,7 +27,7 @@
       <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
       <button id="btnCheckUpdate">🔄 检测更新</button>
       <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
-      <button id="btnViewManage">⚙ 目录与权限</button>
+      <button id="btnViewManage">⚙ 目录与权限 <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
     </div>
   </header>
 
@@ -142,13 +142,20 @@
     </div>
 
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（按人名勾选各项权限，支持「总权限」全选）</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <input id="newMemberName" type="text" placeholder="姓名（如：小陈）" style="width:130px;" />
-        <input id="newMemberPhone" type="tel" placeholder="手机号（登录账号）" style="width:160px;" />
-        <input id="newMemberPwd" type="text" value="123456" placeholder="初始密码" style="width:110px;" />
-        <button id="btnAddMember" class="btn-primary">+ 添加成员</button>
+      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（直接修改姓名/手机号/密码，按人名勾选各项权限）</div>
+      <div id="pendingRegBox" class="hidden" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+        <div style="font-weight:700;color:#fbbf24;">🔔 待审批的新成员注册申请（实时推送）</div>
+        <div id="pendingRegList" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
+      <details style="font-size:12px;color:var(--muted);">
+        <summary style="cursor:pointer;user-select:none;">➕ 如需管理员手动录入成员，点此展开</summary>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <input id="newMemberName" type="text" placeholder="姓名（如：小陈）" style="width:130px;" />
+          <input id="newMemberPhone" type="tel" placeholder="手机号（登录账号）" style="width:160px;" />
+          <input id="newMemberPwd" type="text" value="123456" placeholder="初始密码" style="width:110px;" />
+          <button id="btnAddMember" class="btn-primary">+ 添加成员</button>
+        </div>
+      </details>
       <div class="table-wrap">
         <table>
           <thead>

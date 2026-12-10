@@ -1,6 +1,6 @@
 {
   "name": "reel-sync",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "ReelSync (镜联) - Windows 局域网多人联动镜头审核、LY拍屏同步与桌面置顶待办工具",
   "main": "desktop/main.js",
   "scripts": {

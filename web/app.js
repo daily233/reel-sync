@@ -95,6 +95,12 @@ function getImgMakers() {
 function getVidMakers() {
   return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.vidMake)).map(u => u.name);
 }
+function getImgReviewers() {
+  return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.imgReview)).map(u => u.name);
+}
+function getVidReviewers() {
+  return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.vidReview)).map(u => u.name);
+}
 function getReviewer(tk) { return tk === 'image' ? db.reviewers.imgReviewer : db.reviewers.vidReviewer; }
 function getAssignee(shot, tk) { return tk === 'image' ? shot.imgAssignee : (tk === 'vfx' ? (shot.vfxAssignee || shot.vidAssignee) : shot.vidAssignee); }
 function isStageDone(shot, sk) { return shot.stages[sk].image.status === 'approved' && shot.stages[sk].video.status === 'approved'; }
@@ -719,15 +725,30 @@ function renderManage() {
   document.getElementById('globalImgReviewer').innerHTML = optList(getImgReviewers(), db.reviewers.imgReviewer);
   document.getElementById('globalVidReviewer').innerHTML = optList(getVidReviewers(), db.reviewers.vidReviewer);
 
+  const pendingUsers = getUsers().filter(u => u.status === 'pending');
+  const pendingBox = document.getElementById('pendingRegBox');
+  const pendingList = document.getElementById('pendingRegList');
+  if (pendingBox && pendingList) {
+    pendingBox.classList.toggle('hidden', pendingUsers.length === 0);
+    pendingList.innerHTML = pendingUsers.map(u => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--bg);padding:6px 10px;border-radius:6px;border:1px solid var(--border);">
+        <span><b>${u.name}</b> <span class="mono" style="color:var(--muted);">(${u.phone})</span> 申请加入</span>
+        <div style="display:flex;gap:6px;">
+          <button onclick="approveUser('${u.id}')" class="btn-success" style="padding:3px 10px;">✅ 批准加入</button>
+          <button onclick="removeMember('${u.id}')" class="btn-danger" style="padding:3px 10px;">✕ 拒绝</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
   const permKeys = ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage'];
-  document.getElementById('memberListWrap').innerHTML = getUsers().map(u => `
+  document.getElementById('memberListWrap').innerHTML = getUsers().filter(u => u.status !== 'pending').map(u => `
     <tr>
-      <td><input value="${u.name}" onchange="editUserField('${u.id}','name',this.value)" style="width:90px;font-weight:700;" /></td>
+      <td><input value="${u.name}" onchange="editUserField('${u.id}','name',this.value)" style="width:96px;font-weight:700;" title="修改后回车或点击空白处自动保存" /></td>
       <td><input value="${u.phone}" onchange="editUserField('${u.id}','phone',this.value)" class="mono" style="width:115px;" /></td>
       <td><input value="${u.password}" onchange="editUserField('${u.id}','password',this.value)" class="mono" style="width:80px;" /></td>
       ${permKeys.map(pk => `<td style="text-align:center;"><input type="checkbox" ${u.perms?.[pk] ? 'checked' : ''} onchange="toggleUserPerm('${u.id}','${pk}',this.checked)" /></td>`).join('')}
       <td style="text-align:center;white-space:nowrap;">
-        ${u.status === 'pending' ? `<button onclick="approveUser('${u.id}')" class="btn-success" style="padding:2px 6px;margin-right:4px;">✅ 批准</button>` : ''}
         <button onclick="removeMember('${u.id}')" style="color:#f87171;">移除</button>
       </td>
     </tr>
@@ -909,6 +930,9 @@ function renderAll() {
   if (!admin) { selCol = null; selShots.clear(); if (activePage === 'manage') activePage = 'main'; }
   document.getElementById('permBadge').textContent = admin ? '👑 最高权限' : '🔒 受限权限（仅本人上传/返修）';
   document.getElementById('btnViewManage').classList.toggle('hidden', !admin);
+  const pendingCnt = getUsers().filter(u => u.status === 'pending').length;
+  const regBadge = document.getElementById('pendingRegBadge');
+  if (regBadge) { regBadge.textContent = pendingCnt; regBadge.classList.toggle('hidden', pendingCnt === 0); }
   document.getElementById('page-main').classList.toggle('hidden', activePage !== 'main');
   document.getElementById('page-manage').classList.toggle('hidden', activePage !== 'manage');
   document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${db.config.episode}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
