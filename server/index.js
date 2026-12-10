@@ -185,29 +185,36 @@ app.post('/api/ly/sync', (req, res) => {
   db.config.lyRoot = lyRoot;
   const epDir = findSubdirCaseInsensitive(lyRoot, ep);
   if (!fs.existsSync(epDir)) {
-    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}（请确认共享盘已映射）` });
+    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}（请确认共享盘或 UNC 路径可访问）` });
   }
-  const shotDirs = fs.readdirSync(epDir, { withFileTypes: true }).filter(d => d.isDirectory());
+  const mrDir = findSubdirCaseInsensitive(epDir, 'MovieRenders');
+  const scanDir = fs.existsSync(mrDir) ? mrDir : epDir;
+  const shotDirs = fs.readdirSync(scanDir, { withFileTypes: true }).filter(d => d.isDirectory());
   let synced = 0;
   shotDirs.forEach(d => {
-    const fullDir = path.join(epDir, d.name);
+    const fullDir = path.join(scanDir, d.name);
     const frames = fs.readdirSync(fullDir)
       .filter(f => /\.(png|jpg|jpeg|webp)$/i.test(f))
       .sort()
       .map(f => path.join(fullDir, f));
-    let shot = db.shots.find(s => s.id === d.name);
+    const defEp = db.config.episode || ep;
+    let shot = db.shots.find(s => s.id === d.name && (s.episode || defEp) === ep);
+    const relFolder = fs.existsSync(mrDir) ? path.join(ep, path.basename(mrDir), d.name) : path.join(ep, d.name);
     if (!shot) {
+      const defImg = (db.users.find(u => u.status !== 'pending' && u.perms?.imgMake)?.name) || '';
+      const defVid = (db.users.find(u => u.status !== 'pending' && u.perms?.vidMake)?.name) || '';
       shot = {
-        id: d.name, note: '', hasVfx: false,
-        imgAssignee: (db.users.find(u=>u.perms.imgMake)?.name) || '张三',
-        vfxAssignee: (db.users.find(u=>u.perms.vidMake)?.name) || '李四',
-        vidAssignee: (db.users.find(u=>u.perms.vidMake)?.name) || '李四',
-        ly: { folder: path.join(ep, d.name), frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
+        id: d.name, episode: ep, note: '', hasVfx: false,
+        imgAssignee: defImg,
+        vfxAssignee: defVid,
+        vidAssignee: defVid,
+        ly: { folder: relFolder, frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
         deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
       };
       db.shots.push(shot);
     } else {
-      shot.ly.folder = path.join(ep, d.name);
+      shot.episode = ep;
+      shot.ly.folder = relFolder;
       shot.ly.frames = frames;
       shot.ly.totalFrames = frames.length || shot.ly.totalFrames;
     }
