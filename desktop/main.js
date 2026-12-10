@@ -170,8 +170,12 @@ ipcMain.handle('download-and-install-update', async (_e, { downloadUrl, assetNam
     }
     await new Promise((resolve, reject) => { ws.on('finish', resolve); ws.on('error', reject); ws.end(); });
     const { spawn } = require('child_process');
-    spawn(dest, ['/S'], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => app.quit(), 600);
+    const batPath = path.join(os.tmpdir(), `reelsync-update-${Date.now()}.cmd`);
+    const exePath = process.execPath;
+    const bat = `@echo off\r\ntimeout /t 2 /nobreak >nul\r\nstart "" /wait "${dest}" /S\r\nstart "" "${exePath}"\r\ndel "%~f0"\r\n`;
+    fs.writeFileSync(batPath, bat, 'utf8');
+    spawn('cmd.exe', ['/c', batPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    setTimeout(() => app.quit(), 500);
     return { ok: true, dest };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -200,7 +204,7 @@ ipcMain.handle('save-local-backup', async (_e, { localDir, makerName, stageLabel
 });
 ipcMain.handle('pick-folder', async () => {
   const { dialog } = require('electron');
-  const res = await dialog.showOpenDialog(mainWin || undefined, { properties: ['openDirectory'] });
+  const res = await dialog.showOpenDialog(mainWin || undefined, { properties: ['openDirectory', 'dontAddToRecent'] });
   if (res.canceled || !res.filePaths.length) return '';
   return res.filePaths[0];
 });
