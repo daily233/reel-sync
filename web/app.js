@@ -40,7 +40,7 @@ async function pushState(notify = null) {
   await fetch('/api/state', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nextState: db, notify })
+    body: JSON.stringify({ nextState: db, notify, actor: currentRole, baseRev: db?._rev })
   });
 }
 

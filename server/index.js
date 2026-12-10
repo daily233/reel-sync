@@ -129,12 +129,13 @@ function findSubdirCaseInsensitive(parentDir, targetName) {
   return path.join(cleanParent, cleanTarget);
 }
 
-function buildArchiveDir(shot, stageKey, trackKey) {
+function buildArchiveDir(shot, stageKey, trackKey, episode) {
   const stLabel = stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审');
   if (trackKey === 'image') {
-    return path.join(db.config.imageRoot, shot.imgAssignee || '未分配', stLabel);
+    return path.join(cleanWinPath(db.config.imageRoot), shot.imgAssignee || '未分配', stLabel);
   }
-  const epDir = findSubdirCaseInsensitive(db.config.videoRoot, db.config.episode);
+  const ep = episode || shot.episode || db.config.episode;
+  const epDir = findSubdirCaseInsensitive(db.config.videoRoot, ep);
   const subName = stageKey === 'draft' ? 'MP4' : 'FIX';
   return findSubdirCaseInsensitive(epDir, subName);
 }
@@ -168,10 +169,101 @@ wss.on('connection', (ws) => {
 // 获取全量状态
 app.get('/api/state', (_req, res) => res.json(db));
 
-// 同步全量状态（前端操作后提交，服务端校验权限并广播给所有局域网客户端）
+function mergeHistory(oldHist = [], newHist = []) {
+  const seen = new Set();
+  const out = [];
+  [...oldHist, ...newHist].forEach(h => {
+    const key = `${h.time}|${h.user}|${h.action}|${h.comment}`;
+    if (!seen.has(key)) { seen.add(key); out.push(h); }
+  });
+  return out;
+}
+function mergeCell(oldCell, newCell, canReview) {
+  if (!oldCell) return newCell;
+  if (!newCell) return oldCell;
+  const merged = { ...newCell, history: mergeHistory(oldCell.history, newCell.history) };
+  if (!canReview && (newCell.status === 'approved' || newCell.status === 'rework') && oldCell.status !== newCell.status) {
+    merged.status = oldCell.status;
+  }
+  return merged;
+}
+
+// 同步状态（服务端权限校验 + 并发安全合并 + 评论防覆盖）
 app.post('/api/state', (req, res) => {
-  const { nextState, notify } = req.body || {};
+  const { nextState, notify, actor, baseRev } = req.body || {};
   if (!nextState) return res.status(400).json({ error: 'Missing nextState' });
+
+  const actorUser = (db.users || []).find(u => u.name === actor && u.status !== 'pending');
+  const isAll = Boolean(actorUser?.perms?.all);
+  const canManage = Boolean(isAll || actorUser?.perms?.manage);
+  const canImgRev = Boolean(isAll || actorUser?.perms?.imgReview);
+  const canVidRev = Boolean(isAll || actorUser?.perms?.vidReview);
+  const isLeaderOrAdmin = canManage || canImgRev || canVidRev;
+
+  const isStale = typeof baseRev === 'number' && typeof db._rev === 'number' && baseRev < db._rev;
+  const defEp = db.config?.episode || 'EP401';
+  const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
+
+  // 1. 权限保护：非管理员/组长禁止篡改配置、周期、人员权限及删增镜头
+  if (actorUser && !isLeaderOrAdmin) {
+    nextState.config = db.config;
+    nextState.deadlines = db.deadlines;
+    nextState.users = db.users;
+    const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
+    const newMap = new Map((nextState.shots || []).map(s => [shotKey(s), s]));
+    nextState.shots = (db.shots || []).map(oldShot => {
+      const ns = newMap.get(shotKey(oldShot));
+      if (!ns) return oldShot;
+      const merged = { ...oldShot };
+      // 普通组员仅允许更新分配给自己的轨道
+      if (oldShot.imgAssignee === actor) {
+        ['draft', 'screening', 'director'].forEach(sk => {
+          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image, false);
+        });
+      }
+      if (oldShot.vidAssignee === actor) {
+        ['draft', 'screening', 'director'].forEach(sk => {
+          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video, false);
+        });
+      }
+      if (oldShot.hasVfx && (oldShot.vfxAssignee === actor || oldShot.vidAssignee === actor)) {
+        ['draft', 'director'].forEach(sk => {
+          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk], false);
+        });
+      }
+      return merged;
+    });
+  } else {
+    // 2. 并发安全合并：保留服务端已有的待审批注册用户 & 合并历史评论防覆盖
+    const serverPending = (db.users || []).filter(u => u.status === 'pending');
+    if (Array.isArray(nextState.users)) {
+      serverPending.forEach(pu => {
+        if (!nextState.users.some(u => u.id === pu.id || u.phone === pu.phone)) nextState.users.push(pu);
+      });
+    }
+    if (isStale) {
+      const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
+      (nextState.shots || []).forEach(ns => {
+        const os = oldMap.get(shotKey(ns));
+        if (!os) return;
+        ['draft', 'screening', 'director'].forEach(sk => {
+          if (os.stages?.[sk]?.image && ns.stages?.[sk]?.image) {
+            ns.stages[sk].image.history = mergeHistory(os.stages[sk].image.history, ns.stages[sk].image.history);
+          }
+          if (os.stages?.[sk]?.video && ns.stages?.[sk]?.video) {
+            ns.stages[sk].video.history = mergeHistory(os.stages[sk].video.history, ns.stages[sk].video.history);
+          }
+        });
+        ['draft', 'director'].forEach(sk => {
+          if (os.vfx?.[sk] && ns.vfx?.[sk]) {
+            ns.vfx[sk].history = mergeHistory(os.vfx[sk].history, ns.vfx[sk].history);
+          }
+        });
+      });
+    }
+  }
+
+  nextState._rev = (db._rev || 0) + 1;
   db = nextState;
   saveDB();
   broadcast('state:sync', db);
