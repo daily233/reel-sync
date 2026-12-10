@@ -257,7 +257,13 @@ ipcMain.handle('auth-start-host', async (_e, { phone, password }) => {
     }
     activeCfg.mode = 'host';
     try { fs.writeFileSync(activeCfgPath, JSON.stringify(activeCfg, null, 2), 'utf8'); } catch {}
-    startHostFlow();
+    const win = ensureMainWin();
+    process.env.PORT = String(activeCfg.port || 3456);
+    process.env.REELSYNC_DATA_DIR = path.join(app.getPath('userData'), 'data');
+    serverUrl = `http://127.0.0.1:${process.env.PORT}`;
+    require(path.join(__dirname, '..', 'server', 'index.js'));
+    const q = `?autophone=${encodeURIComponent(String(phone).trim())}&autopwd=${encodeURIComponent(String(password))}`;
+    setTimeout(() => win.loadURL(`${serverUrl}/${q}`), 600);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: `启动主机失败：${err.message}` };
@@ -278,7 +284,9 @@ ipcMain.handle('connect-to-server', async (_e, rawUrl) => {
 });
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (filePath && fs.existsSync(filePath)) {
-    event.sender.startDrag({ file: filePath, icon: path.join(__dirname, '..', 'assets', 'icon.png') });
+    const { nativeImage } = require('electron');
+    const iconImg = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 48, height: 48 });
+    event.sender.startDrag({ file: path.resolve(filePath), icon: iconImg });
   }
 });
 

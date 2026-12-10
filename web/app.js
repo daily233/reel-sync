@@ -358,26 +358,39 @@ function renderMasterTable() {
 
     const defBadges = (shot.deferredIssues || []).filter(d => !d.resolved).map(d => `<span class="badge b-amber" style="margin-top:4px;">📌 留待${d.targetStage === 'screening' ? '审片' : '导审'}</span>`).join('');
 
+    const noteHtml = shot.note
+      ? `<div style="margin-top:4px;font-size:11px;color:#cbd5e1;font-weight:400;word-break:break-word;cursor:${admin ? 'pointer' : 'default'};" ${admin ? `onclick="event.stopPropagation();editShotNote('${shot.id}')"` : ''}>${shot.note}</div>`
+      : '';
+    const vfxBadgeBtn = admin
+      ? `<button onclick="event.stopPropagation();toggleVfx('${shot.id}')" title="点击切换是否含特效" style="padding:1px 5px;font-size:10px;${shot.hasVfx ? 'background:rgba(245,158,11,0.2);border-color:rgba(245,158,11,0.5);color:#fbbf24;' : 'opacity:0.45;'}">✨${shot.hasVfx ? '特效' : ''}</button>`
+      : (shot.hasVfx ? `<span class="badge b-amber" style="padding:1px 5px;font-size:10px;">✨ 特效</span>` : '');
+    const noteAddBtn = admin ? `<button onclick="event.stopPropagation();editShotNote('${shot.id}')" title="编辑备注" style="padding:1px 4px;font-size:10px;opacity:0.5;border:none;background:transparent;">📝</button>` : '';
+
     return `<tr>
       <td data-col="id" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'id','${shot.id}')" onmouseenter="onCellMouseEnter('id','${shot.id}')" oncontextmenu="onShotContextMenu(event,'${shot.id}')" class="mono cursor-cell ${isCellSelected('id', shot.id) ? 'cell-selected' : ''}" style="font-weight:700;">
-        <div>${shot.id}</div><div style="margin-top:4px;"><span class="badge ${stageCls[ak]}">${stLabel}</span></div>${defBadges}
-      </td>
-      <td data-col="note" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'note','${shot.id}')" onmouseenter="onCellMouseEnter('note','${shot.id}')" class="cursor-cell ${isCellSelected('note', shot.id) ? 'cell-selected' : ''}">
-        ${admin ? `<textarea rows="2" onclick="event.stopPropagation()" onchange="updateField('${shot.id}','note',this.value)" placeholder="备注..." style="width:100%;resize:none;">${shot.note || ''}</textarea>` : `<div style="color:var(--muted);">${shot.note || '—'}</div>`}
+        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;"><span>${shot.id}</span>${vfxBadgeBtn}${noteAddBtn}</div>
+        <div style="margin-top:4px;"><span class="badge ${stageCls[ak]}">${stLabel}</span>${defBadges}</div>
+        ${noteHtml}
       </td>
       <td><div class="sub-card ${lyCls}" onclick="openLyDrawer('${shot.id}')"><div style="display:flex;justify-content:space-between;"><span>📁 ${shot.ly.folder}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
-      <td data-col="vfx" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vfx','${shot.id}')" onmouseenter="onCellMouseEnter('vfx','${shot.id}')" class="cursor-cell ${isCellSelected('vfx', shot.id) ? 'cell-selected' : ''}" style="text-align:center;">
-        <button onclick="event.stopPropagation();toggleVfx('${shot.id}')" ${!admin ? 'disabled' : ''} class="${shot.hasVfx ? 'btn-warn' : ''}">${shot.hasVfx ? '✨ 是' : '否'}</button>
-      </td>
       <td data-col="imgAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'imgAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('imgAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
-        ${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','imgAssignee',this.value)" style="width:100%;">${optHtml(getImgMakers(), shot.imgAssignee)}</select>` : shot.imgAssignee}
+        ${admin ? `<select onclick="event.stopPropagation()" onchange="updateField('${shot.id}','imgAssignee',this.value)" style="width:100%;">${optHtml(getImgMakers(), shot.imgAssignee)}</select>` : (shot.imgAssignee || '<span style="color:var(--muted);">未分配</span>')}
       </td>
       <td>${renderSub('image')}</td>
       <td data-col="vidAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vidAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('vidAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
       <td>${vidReviewCell}</td>
     </tr>`;
-  }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="7" style="color:var(--muted);">审核人单击此处按 Ctrl+V 可直接粘贴 Excel 整列镜头号</td></tr>` : '');
+  }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
 }
+window.editShotNote = (id) => {
+  if (!isAdmin()) return;
+  const s = db.shots.find(x => x.id === id);
+  if (!s) return;
+  const next = prompt(`编辑镜头 ${id} 备注（留空清除）：`, s.note || '');
+  if (next === null) return;
+  s.note = next.trim();
+  pushState();
+};
 
 window.updateField = (id, f, v) => { if (!isAdmin()) return; db.shots.find(x => x.id === id)[f] = v; pushState(); };
 window.toggleVfx = (id) => { if (!isAdmin()) return; const s = db.shots.find(x => x.id === id); s.hasVfx = !s.hasVfx; pushState(); };
@@ -461,13 +474,22 @@ document.getElementById('btnUndoDraw').onclick = () => { const f = getCurFile();
 document.getElementById('btnClearDraw').onclick = () => { const f = getCurFile(); if (f) { f.strokes = []; drawReviewCanvas(); } };
 document.getElementById('btnDragOriginal').ondragstart = (e) => {
   const f = getCurFile();
-  if (window.reelDesktop && f?.path) { e.preventDefault(); window.reelDesktop.startFileDrag(f.path); }
-  else showToast('拖出原图', f?.path || 'Windows 桌面端将直接拖出共享盘原图文件');
+  const fp = f?.diskPath || f?.path;
+  if (window.reelDesktop && fp) { e.preventDefault(); window.reelDesktop.startFileDrag(fp); }
+  else showToast('拖出原图', fp || '当前文件尚未归档到共享盘，无法拖出原图');
 };
+document.getElementById('btnToggleAnnotate')?.addEventListener('click', () => {
+  annotateMode = !annotateMode;
+  const btn = document.getElementById('btnToggleAnnotate');
+  if (btn) btn.className = annotateMode ? 'btn-warn' : '';
+  const rc = document.getElementById('reviewCanvas');
+  if (rc) rc.style.cursor = annotateMode ? 'crosshair' : 'zoom-in';
+  showToast('标注工具', annotateMode ? '已开启红圈标注：按住左键绘制' : '已关闭标注工具：恢复普通浏览');
+});
 
-window.openLyDrawer = (id) => { stopLy(); drawerMode = 'ly'; compareMode = false; selectedTask = { shotId: id }; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
-window.openTaskDrawer = (id, sk, tk) => { stopLy(); drawerMode = 'task'; compareMode = false; selectedTask = { shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; stagedFiles = []; commentImages = []; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
-window.closeDrawer = () => { stopLy(); drawerMode = null; selectedTask = null; document.getElementById('drawerOverlay').classList.add('hidden'); document.getElementById('sideDrawer').classList.add('hidden'); };
+window.openLyDrawer = (id) => { stopLy(); drawerMode = 'ly'; compareMode = false; verCompareMode = false; annotateMode = false; selectedTask = { shotId: id }; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
+window.openTaskDrawer = (id, sk, tk) => { stopLy(); drawerMode = 'task'; compareMode = false; verCompareMode = false; annotateMode = false; selectedTask = { shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
+window.closeDrawer = () => { stopLy(); drawerMode = null; selectedTask = null; compareMode = false; verCompareMode = false; annotateMode = false; document.getElementById('drawerOverlay').classList.add('hidden'); document.getElementById('sideDrawer').classList.add('hidden'); };
 document.getElementById('btnToggleCompare').onclick = () => { compareMode = !compareMode; renderDrawer(); };
 
 function renderDrawer() {
@@ -475,7 +497,9 @@ function renderDrawer() {
   const shot = db.shots.find(x => x.id === selectedTask.shotId);
   if (!shot) { closeDrawer(); return; }
   const drawer = document.getElementById('sideDrawer'), lyPane = document.getElementById('lyPane'), reviewPane = document.getElementById('reviewPane');
-  drawer.classList.toggle('wide', compareMode);
+  const isLightTable = Boolean(compareMode || verCompareMode);
+  drawer.classList.toggle('light-table', isLightTable);
+  drawer.classList.toggle('wide', !isLightTable && compareMode);
   document.getElementById('visualGrid').style.gridTemplateColumns = compareMode ? '1fr 1fr' : '1fr';
   document.getElementById('dwShotId').textContent = shot.id;
 
@@ -907,7 +931,8 @@ window.onShotContextMenu = (e, shotId) => {
   ctxTargetShots = (selCol === 'id' && selShots.has(shotId)) ? Array.from(selShots).filter(x => x !== '__NEW__') : [shotId];
   const m = document.getElementById('shotContextMenu');
   document.getElementById('ctxDeleteLabel').textContent = `删除选中的 ${ctxTargetShots.length} 个镜头`;
-  m.style.left = `${Math.min(e.clientX, window.innerWidth - 180)}px`; m.style.top = `${Math.min(e.clientY, window.innerHeight - 50)}px`;
+  m.style.left = `${Math.min(e.clientX, window.innerWidth - 180)}px`;
+  m.style.top = `${Math.min(e.clientY, window.innerHeight - 60)}px`;
   m.classList.remove('hidden');
 };
 document.getElementById('btnCtxDeleteShots').onclick = () => {
@@ -1223,6 +1248,14 @@ function renderAll() {
   if (!IS_TODO_ONLY && !currentRole && !_autoLoginTried) {
     _autoLoginTried = true;
     try {
+      const qs = new URLSearchParams(location.search);
+      const ap = qs.get('autophone'), aw = qs.get('autopwd');
+      if (ap && aw) {
+        document.getElementById('loginPhone').value = ap;
+        document.getElementById('loginPassword').value = aw;
+        history.replaceState({}, '', '/');
+        doLogin(true); return;
+      }
       const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
       if (saved && saved.phone && saved.password) {
         document.getElementById('loginPhone').value = saved.phone;

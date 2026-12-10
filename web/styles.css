@@ -114,6 +114,10 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
   display: flex; flex-direction: column; box-shadow: -8px 0 30px rgba(0,0,0,0.45);
 }
 .drawer.wide { width: 980px; }
+.drawer.light-table { width: 100vw !important; left: 0; right: 0; top: 0; height: 100vh; border-left: none; }
+.drawer.light-table .drawer-body { padding: 8px 12px; gap: 8px; }
+.drawer.light-table #verComparePane img, .drawer.light-table #verComparePane video { max-height: calc(100vh - 250px) !important; height: calc(100vh - 250px); width: 100%; object-fit: contain; background: #05070a; }
+.drawer.light-table #visualGrid canvas, .drawer.light-table #visualGrid video { max-height: calc(100vh - 260px) !important; }
 .drawer-hdr { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .drawer-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .dropzone { border: 2px dashed var(--border); border-radius: 8px; padding: 12px; text-align: center; cursor: pointer; }
