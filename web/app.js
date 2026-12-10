@@ -539,6 +539,17 @@ function renderDrawer() {
           stagedFiles.forEach(f => fd.append('files', f));
           const res = await fetch('/api/upload', { method: 'POST', body: fd }).then(r => r.json());
           if (res.ok) uploadedFiles = res.files;
+          const localDir = (localStorage.getItem('reelsync_local_img_dir') || '').trim();
+          if (trackKey === 'image' && localDir && window.reelDesktop?.saveLocalBackup) {
+            const stageLabel = STAGES.find(x => x.key === stageKey)?.label || '初稿';
+            const filesData = await Promise.all(stagedFiles.map(f => new Promise(resolve => {
+              const r = new FileReader();
+              r.onload = () => resolve({ name: f.name, dataUrl: r.result });
+              r.readAsDataURL(f);
+            })));
+            const bk = await window.reelDesktop.saveLocalBackup({ localDir, makerName: currentRole || assignee, stageLabel, shotId: shot.id, files: filesData });
+            if (bk?.ok) showToast('本地备份成功', `已同步保存 ${bk.count} 张原图到 ${bk.dir}`);
+          }
         }
         cell.version += 1; cell.status = 'pending'; if (trackKey === 'image') cell.escalatedFromVideo = false;
         cell.files = uploadedFiles;
@@ -804,7 +815,25 @@ document.getElementById('btnMinTodoWin').onclick = () => {
   else document.getElementById('todoFloatBody').classList.toggle('hidden');
 };
 
+const revealedSecrets = new Set();
+window.toggleRevealSecret = (key) => {
+  if (revealedSecrets.has(key)) revealedSecrets.delete(key);
+  else revealedSecrets.add(key);
+  renderManage();
+};
+function maskPhone(p) {
+  const s = String(p || '');
+  return s.length >= 7 ? `${s.slice(0, 3)}****${s.slice(-4)}` : '****';
+}
+
 function renderManage() {
+  const admin = isAdmin();
+  const localInp = document.getElementById('cfgLocalImageDir');
+  if (localInp) localInp.value = localStorage.getItem('reelsync_local_img_dir') || '';
+  document.getElementById('sharedDirCard')?.classList.toggle('hidden', !admin);
+  document.getElementById('memberPermCard')?.classList.toggle('hidden', !admin);
+  if (!admin) return;
+
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
   document.getElementById('cfgImageRoot').value = db.config.imageRoot;
   document.getElementById('cfgLyRoot').value = db.config.lyRoot;
@@ -817,7 +846,7 @@ function renderManage() {
     pendingBox.classList.toggle('hidden', pendingUsers.length === 0);
     pendingList.innerHTML = pendingUsers.map(u => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--bg);padding:6px 10px;border-radius:6px;border:1px solid var(--border);">
-        <span><b>${u.name}</b> <span class="mono" style="color:var(--muted);">(${u.phone})</span> 申请加入</span>
+        <span><b>${u.name}</b> <span class="mono" style="color:var(--muted);">(${maskPhone(u.phone)})</span> 申请加入</span>
         <div style="display:flex;gap:6px;">
           <button onclick="approveUser('${u.id}')" class="btn-success" style="padding:3px 10px;">✅ 批准加入</button>
           <button onclick="removeMember('${u.id}')" class="btn-danger" style="padding:3px 10px;">✕ 拒绝</button>
@@ -827,17 +856,29 @@ function renderManage() {
   }
 
   const permKeys = ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage'];
-  document.getElementById('memberListWrap').innerHTML = getUsers().filter(u => u.status !== 'pending').map(u => `
+  document.getElementById('memberListWrap').innerHTML = getUsers().filter(u => u.status !== 'pending').map(u => {
+    const showPhone = revealedSecrets.has(`p_${u.id}`);
+    const showPwd = revealedSecrets.has(`w_${u.id}`);
+    return `
     <tr>
       <td><input value="${u.name}" onchange="editUserField('${u.id}','name',this.value)" style="width:96px;font-weight:700;" title="修改后回车或点击空白处自动保存" /></td>
-      <td><input value="${u.phone}" onchange="editUserField('${u.id}','phone',this.value)" class="mono" style="width:115px;" /></td>
-      <td><input value="${u.password}" onchange="editUserField('${u.id}','password',this.value)" class="mono" style="width:80px;" /></td>
+      <td style="white-space:nowrap;">
+        ${showPhone
+          ? `<input value="${u.phone}" onchange="editUserField('${u.id}','phone',this.value)" class="mono" style="width:110px;" /> <button onclick="toggleRevealSecret('p_${u.id}')" title="隐藏" style="padding:2px 5px;">🙈</button>`
+          : `<span class="mono" style="color:var(--muted);cursor:pointer;" onclick="toggleRevealSecret('p_${u.id}')" title="点击查看/修改">${maskPhone(u.phone)} 👁</span>`}
+      </td>
+      <td style="white-space:nowrap;">
+        ${showPwd
+          ? `<input value="${u.password}" onchange="editUserField('${u.id}','password',this.value)" class="mono" style="width:76px;" /> <button onclick="toggleRevealSecret('w_${u.id}')" title="隐藏" style="padding:2px 5px;">🙈</button>`
+          : `<span class="mono" style="color:var(--muted);cursor:pointer;" onclick="toggleRevealSecret('w_${u.id}')" title="点击查看/修改">•••••• 👁</span>`}
+      </td>
       ${permKeys.map(pk => `<td style="text-align:center;"><input type="checkbox" ${u.perms?.[pk] ? 'checked' : ''} onchange="toggleUserPerm('${u.id}','${pk}',this.checked)" /></td>`).join('')}
       <td style="text-align:center;white-space:nowrap;">
         <button onclick="removeMember('${u.id}')" style="color:#f87171;">移除</button>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 }
 
 window.editUserField = (uid, field, val) => {
@@ -959,7 +1000,31 @@ document.getElementById('btnLogout').onclick = () => {
   renderAll();
 };
 document.getElementById('btnViewMain').onclick = () => { activePage = 'main'; renderAll(); };
-document.getElementById('btnViewManage').onclick = () => { if (isAdmin()) { activePage = 'manage'; renderAll(); } };
+document.getElementById('btnViewManage').onclick = () => { activePage = 'manage'; renderAll(); };
+document.getElementById('btnSaveLocalDir')?.addEventListener('click', () => {
+  const dir = (document.getElementById('cfgLocalImageDir')?.value || '').trim();
+  localStorage.setItem('reelsync_local_img_dir', dir);
+  showToast('本地目录已保存', dir ? `上传图片时将自动备份到：${dir}` : '已关闭本地图片备份');
+});
+function manualAddShot() {
+  if (!isAdmin()) return;
+  const inp = document.getElementById('manualShotId');
+  const id = (inp?.value || '').trim();
+  if (!id) return showToast('请输入镜头号', '例如 SC01_001');
+  if (getEpShots().some(s => s.id === id)) return showToast('镜头已存在', `${getActiveEpisode()} 中已有 ${id}`);
+  db.shots.push({
+    id, episode: getActiveEpisode(), note: '', hasVfx: false,
+    imgAssignee: getImgMakers()[0] || currentRole || '',
+    vfxAssignee: getVidMakers()[0] || currentRole || '',
+    vidAssignee: getVidMakers()[0] || currentRole || '',
+    ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' },
+    deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
+  });
+  inp.value = '';
+  pushState({ title: '已新增镜头', body: `${getActiveEpisode()} 新增镜头 ${id}` });
+}
+document.getElementById('btnManualAddShot')?.addEventListener('click', manualAddShot);
+document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') manualAddShot(); });
 ['Image', 'Vfx', 'Video'].forEach(cap => {
   const k = cap.toLowerCase();
   document.getElementById(`dueDate${cap}`).onchange = (e) => { db.deadlines[k] = e.target.value; pushState(); };
@@ -1010,9 +1075,10 @@ function renderAll() {
   if (_lastWinMode !== 'main') { _lastWinMode = 'main'; window.reelDesktop?.setWindowMode('main'); }
   document.getElementById('topBar').classList.remove('hidden');
   const admin = isAdmin();
-  if (!admin) { selCol = null; selShots.clear(); if (activePage === 'manage') activePage = 'main'; }
+  if (!admin) { selCol = null; selShots.clear(); }
   document.getElementById('permBadge').textContent = admin ? '👑 最高权限' : '🔒 受限权限（仅本人上传/返修）';
-  document.getElementById('btnViewManage').classList.toggle('hidden', !admin);
+  document.getElementById('btnViewManage').classList.remove('hidden');
+  document.getElementById('manualAddShotWrap')?.classList.toggle('hidden', !admin);
   const pendingCnt = getUsers().filter(u => u.status === 'pending').length;
   const regBadge = document.getElementById('pendingRegBadge');
   if (regBadge) { regBadge.textContent = pendingCnt; regBadge.classList.toggle('hidden', pendingCnt === 0); }

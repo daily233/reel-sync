@@ -169,9 +169,31 @@ ipcMain.handle('download-and-install-update', async (_e, { downloadUrl, assetNam
       }
     }
     await new Promise((resolve, reject) => { ws.on('finish', resolve); ws.on('error', reject); ws.end(); });
-    await shell.openPath(dest);
-    setTimeout(() => app.quit(), 800);
+    const { spawn } = require('child_process');
+    spawn(dest, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 600);
     return { ok: true, dest };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('save-local-backup', async (_e, { localDir, makerName, stageLabel, shotId, files }) => {
+  try {
+    if (!localDir || !Array.isArray(files) || !files.length) return { ok: false };
+    const dir = path.join(localDir, makerName || '未命名', stageLabel || '初稿');
+    fs.mkdirSync(dir, { recursive: true });
+    const saved = [];
+    files.forEach((f, idx) => {
+      const ext = path.extname(f.name || '.png') || '.png';
+      const outName = `${shotId}_${idx + 1}${ext}`;
+      const outPath = path.join(dir, outName);
+      const b64 = String(f.dataUrl || '').replace(/^data:[^;]+;base64,/, '');
+      if (b64) {
+        fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+        saved.push(outPath);
+      }
+    });
+    return { ok: true, count: saved.length, dir };
   } catch (err) {
     return { ok: false, error: err.message };
   }

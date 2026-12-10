@@ -14,5 +14,6 @@ contextBridge.exposeInMainWorld('reelDesktop', {
   focusMainShot: (payload) => ipcRenderer.send('focus-main-shot', payload),
   onFocusShot: (cb) => ipcRenderer.on('focus-shot', (_e, payload) => cb(payload)),
   downloadAndInstallUpdate: (downloadUrl, assetName) => ipcRenderer.invoke('download-and-install-update', { downloadUrl, assetName }),
-  onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, data) => cb(data))
+  onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, data) => cb(data)),
+  saveLocalBackup: (payload) => ipcRenderer.invoke('save-local-backup', payload)
 });
