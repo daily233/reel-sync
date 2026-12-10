@@ -249,19 +249,19 @@ ipcMain.on('sync-admins-cache', (_e, admins) => {
   } catch {}
 });
 ipcMain.handle('auth-start-host', async (_e, { phone, password }) => {
-  const found = await discoverLanHost(1500);
-  if (found) {
-    serverUrl = found;
-    ensureMainWin().loadURL(serverUrl);
-    return { ok: true, connectedToExisting: true };
+  try {
+    const admins = loadAuthorizedAdmins();
+    const matched = admins.find(a => String(a.phone) === String(phone).trim() && String(a.password) === String(password));
+    if (!matched) {
+      return { ok: false, error: '认证失败：账号密码错误，或你不是已授权的管理员（无权启动主机）' };
+    }
+    activeCfg.mode = 'host';
+    try { fs.writeFileSync(activeCfgPath, JSON.stringify(activeCfg, null, 2), 'utf8'); } catch {}
+    startHostFlow();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `启动主机失败：${err.message}` };
   }
-  const admins = loadAuthorizedAdmins();
-  const matched = admins.find(a => String(a.phone) === String(phone).trim() && String(a.password) === String(password));
-  if (!matched) {
-    return { ok: false, error: '认证失败：账号密码错误，或你不是已授权的管理员（无权启动主机）' };
-  }
-  await startHostFlow();
-  return { ok: true };
 });
 ipcMain.handle('connect-to-server', async (_e, rawUrl) => {
   let u = String(rawUrl || '').trim().replace(/\/+$/, '');
