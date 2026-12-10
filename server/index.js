@@ -292,10 +292,15 @@ app.post('/api/register', (req, res) => {
 app.get('/api/check-update', async (_req, res) => {
   const pkg = require(path.join(__dirname, '..', 'package.json'));
   const currentVersion = pkg.version;
+  const mode = (pkg.reelSyncMode || 'host').toLowerCase();
   let repo = 'daily233/reel-sync-releases', token = '';
   if (process.env.REELSYNC_CONFIG_PATH && fs.existsSync(process.env.REELSYNC_CONFIG_PATH)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));
+      if (cfg.githubRepo === 'daily233/reel-sync') {
+        cfg.githubRepo = 'daily233/reel-sync-releases';
+        try { fs.writeFileSync(process.env.REELSYNC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
+      }
       if (cfg.githubRepo) repo = cfg.githubRepo;
       if (cfg.githubToken) token = cfg.githubToken;
     } catch {}
@@ -308,14 +313,29 @@ app.get('/api/check-update', async (_req, res) => {
     if (!resp.ok) {
       return res.json({
         ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl,
-        message: `仓库为私密仓库（HTTP ${resp.status}），正在为你打开 GitHub Releases 页面直接查看/下载最新版本。`
+        message: `检测更新失败（HTTP ${resp.status}），正在为你打开 Releases 页面。`
       });
     }
     const list = await resp.json();
     const latest = Array.isArray(list) ? list[0] : null;
     const latestTag = (latest?.tag_name || '').replace(/^v/i, '');
     const hasUpdate = Boolean(latestTag && latestTag !== currentVersion);
-    res.json({ ok: true, currentVersion, latestVersion: latestTag || currentVersion, hasUpdate, releasesUrl: latest?.html_url || releasesUrl });
+    const assets = Array.isArray(latest?.assets) ? latest.assets : [];
+    const roleTag = mode === 'client' ? 'client' : 'host';
+    const matched =
+      assets.find(a => a.name.toLowerCase().includes(roleTag) && a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ||
+      assets.find(a => a.name.toLowerCase().includes(roleTag) && a.name.toLowerCase().endsWith('.exe')) ||
+      assets.find(a => a.name.toLowerCase().endsWith('.exe'));
+    res.json({
+      ok: true,
+      currentVersion,
+      latestVersion: latestTag || currentVersion,
+      hasUpdate,
+      mode,
+      assetName: matched?.name || '',
+      downloadUrl: matched?.browser_download_url || '',
+      releasesUrl: latest?.html_url || releasesUrl
+    });
   } catch (e) {
     res.json({ ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl, message: `无法直连 GitHub API，正在打开 Releases 页面（当前 v${currentVersion}）` });
   }

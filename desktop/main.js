@@ -134,6 +134,37 @@ function startHostFlow() {
 ipcMain.on('open-todo-window', () => createTodoWindow());
 ipcMain.on('open-config-file', () => { if (activeCfgPath) shell.openPath(activeCfgPath); });
 ipcMain.on('open-external-url', (_e, url) => { if (url) shell.openExternal(url); });
+ipcMain.handle('download-and-install-update', async (_e, { downloadUrl, assetName }) => {
+  try {
+    const dest = path.join(os.tmpdir(), assetName || `ReelSync-Update-${Date.now()}.exe`);
+    const resp = await fetch(downloadUrl, { headers: { 'User-Agent': 'ReelSync-App' } });
+    if (!resp.ok || !resp.body) return { ok: false, error: `下载失败 (HTTP ${resp.status})` };
+    const total = Number(resp.headers.get('content-length') || 0);
+    let downloaded = 0;
+    const ws = fs.createWriteStream(dest);
+    const reader = resp.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      ws.write(Buffer.from(value));
+      downloaded += value.length;
+      if (mainWin && !mainWin.isDestroyed()) {
+        const percent = total ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+        mainWin.webContents.send('update-progress', {
+          percent,
+          downloadedMB: (downloaded / 1048576).toFixed(1),
+          totalMB: total ? (total / 1048576).toFixed(1) : '?'
+        });
+      }
+    }
+    await new Promise((resolve, reject) => { ws.on('finish', resolve); ws.on('error', reject); ws.end(); });
+    await shell.openPath(dest);
+    setTimeout(() => app.quit(), 800);
+    return { ok: true, dest };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
 ipcMain.on('retry-discover', () => startClientFlow());
 ipcMain.on('promote-to-host', () => {
   activeCfg.mode = 'host';

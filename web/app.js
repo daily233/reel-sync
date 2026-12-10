@@ -927,9 +927,33 @@ document.getElementById('btnOpenConfigFile').onclick = () => {
   if (window.reelDesktop) window.reelDesktop.openConfigFile();
   else showToast('配置文件说明', 'Windows 桌面端点击此按钮可直接用记事本打开 reelsync.config.json');
 };
+let _updating = false;
 async function handleCheckUpdate() {
+  if (_updating) return showToast('正在更新', '安装包下载中，请稍候...');
   const r = await fetch('/api/check-update').then(x => x.json());
   const openUrl = (u) => window.reelDesktop ? window.reelDesktop.openExternalUrl(u) : window.open(u, '_blank');
+  if (r.hasUpdate && r.downloadUrl && window.reelDesktop?.downloadAndInstallUpdate) {
+    _updating = true;
+    showToast(`发现新版本 v${r.latestVersion}`, `正在软件内自动下载 ${r.assetName || '最新版安装包'}，下载完成后将自动启动安装...`);
+    const btn1 = document.getElementById('btnCheckUpdate');
+    const btn2 = document.getElementById('btnLoginCheckUpdate');
+    if (window.reelDesktop.onUpdateProgress) {
+      window.reelDesktop.onUpdateProgress(({ percent, downloadedMB, totalMB }) => {
+        const txt = `⬇ 更新中 ${percent}% (${downloadedMB}/${totalMB}MB)`;
+        if (btn1) btn1.textContent = txt;
+        if (btn2) btn2.textContent = txt;
+      });
+    }
+    const res = await window.reelDesktop.downloadAndInstallUpdate(r.downloadUrl, r.assetName);
+    _updating = false;
+    if (btn1) btn1.textContent = '🔄 检测更新';
+    if (btn2) btn2.textContent = '🔄 检测更新';
+    if (!res.ok) {
+      showToast('自动下载失败', `${res.error || '网络异常'}，已为你打开 Releases 页面手动下载`);
+      openUrl(r.releasesUrl);
+    }
+    return;
+  }
   if (r.hasUpdate || r.needOpenBrowser) {
     showToast(r.hasUpdate ? `发现新版本 v${r.latestVersion}` : `检测更新 (当前 v${r.currentVersion})`, r.message || '正在打开 GitHub Releases 页面下载最新版...');
     openUrl(r.releasesUrl);

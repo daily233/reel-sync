@@ -8,5 +8,7 @@ contextBridge.exposeInMainWorld('reelDesktop', {
   openExternalUrl: (url) => ipcRenderer.send('open-external-url', url),
   retryDiscover: () => ipcRenderer.send('retry-discover'),
   promoteToHost: () => ipcRenderer.send('promote-to-host'),
-  startFileDrag: (filePath) => ipcRenderer.send('start-file-drag', filePath)
+  startFileDrag: (filePath) => ipcRenderer.send('start-file-drag', filePath),
+  downloadAndInstallUpdate: (downloadUrl, assetName) => ipcRenderer.invoke('download-and-install-update', { downloadUrl, assetName }),
+  onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, data) => cb(data))
 });
