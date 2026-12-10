@@ -104,11 +104,18 @@ function saveDB() {
 }
 
 // ==================== 3. 共享盘不分大小写目录识别 ====================
+function cleanWinPath(p) {
+  return String(p || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/[\\/]+$/, '');
+}
 function normEpName(s) {
   return String(s || '').trim().toLowerCase().replace(/^ep0*/i, 'ep').replace(/^0+/, '');
 }
 function findSubdirCaseInsensitive(parentDir, targetName) {
-  const cleanParent = String(parentDir || '').trim().replace(/[\\/]+$/, '');
+  const cleanParent = cleanWinPath(parentDir);
   const cleanTarget = String(targetName || '').trim();
   if (!cleanParent || !fs.existsSync(cleanParent)) return path.join(cleanParent, cleanTarget);
   try {
@@ -191,19 +198,22 @@ app.post('/api/paths/scan-episodes', (req, res) => {
 
 // 一键同步当前集数的 LY 拍屏序列帧文件夹
 app.post('/api/ly/sync', (req, res) => {
-  const lyRoot = req.body?.lyRoot || db.config.lyRoot;
-  const ep = req.body?.episode || db.config.episode;
+  const lyRoot = cleanWinPath(req.body?.lyRoot || db.config.lyRoot);
+  const ep = String(req.body?.episode || db.config.episode || '').trim();
   db.config.lyRoot = lyRoot;
+  if (!lyRoot || !fs.existsSync(lyRoot)) {
+    let errCode = '';
+    try { fs.statSync(lyRoot); } catch (e) { errCode = e.code || e.message; }
+    return res.json({ ok: true, synced: 0, message: `根目录无法访问：${lyRoot}（${errCode || '路径不存在'}）。提示：请点击输入框旁「📂」直接选择文件夹，且确保主机端本机可访问该路径。` });
+  }
   const epDir = findSubdirCaseInsensitive(lyRoot, ep);
   if (!fs.existsSync(epDir)) {
     let hint = '';
     try {
-      if (fs.existsSync(lyRoot)) {
-        const avail = fs.readdirSync(lyRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).slice(0, 8);
-        if (avail.length) hint = `；该目录下实际有：${avail.join(', ')}（请先切换到对应集数）`;
-      }
+      const avail = fs.readdirSync(lyRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).slice(0, 8);
+      if (avail.length) hint = `；该目录下实际有：${avail.join(', ')}（请先切换到对应集数）`;
     } catch {}
-    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}${hint || '（请确认共享盘或 UNC 路径可访问）'}` });
+    return res.json({ ok: true, synced: 0, message: `未找到集数目录 ${epDir}${hint}` });
   }
   const mrDir = findSubdirCaseInsensitive(epDir, 'MovieRenders');
   const scanDir = fs.existsSync(mrDir) ? mrDir : epDir;

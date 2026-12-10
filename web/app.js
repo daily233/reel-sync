@@ -223,7 +223,9 @@ function renderEpisodeSidebar() {
   if (addWrap) addWrap.classList.toggle('hidden', !admin);
   const listEl = document.getElementById('epSidebarList');
   if (!listEl) return;
-  listEl.innerHTML = eps.map(ep => {
+  const q = (document.getElementById('epSearchInput')?.value || '').trim().toLowerCase();
+  const filteredEps = q ? eps.filter(ep => ep.toLowerCase().includes(q)) : eps;
+  listEl.innerHTML = filteredEps.length === 0 ? `<div style="font-size:11px;color:var(--muted);text-align:center;padding:8px;">无匹配集数</div>` : filteredEps.map(ep => {
     const cnt = (db.shots || []).filter(s => (s.episode || defEp) === ep).length;
     return `<div class="ep-item ${ep === cur ? 'active' : ''}" onclick="switchEpisode('${ep}')">
       <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ep}</span>
@@ -837,7 +839,8 @@ function renderManage() {
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
   document.getElementById('cfgImageRoot').value = db.config.imageRoot;
   document.getElementById('cfgLyRoot').value = db.config.lyRoot;
-  document.getElementById('cfgEpisode').innerHTML = db.config.episodes.map(e => `<option value="${e}" ${e === db.config.episode ? 'selected' : ''}>${e}</option>`).join('');
+  const epEl = document.getElementById('manageActiveEp');
+  if (epEl) epEl.textContent = getActiveEpisode();
 
   const pendingUsers = getUsers().filter(u => u.status === 'pending');
   const pendingBox = document.getElementById('pendingRegBox');
@@ -926,19 +929,27 @@ document.getElementById('btnAddMember').onclick = () => {
   document.getElementById('newMemberPhone').value = '';
   pushState({ title: '添加成员成功', body: `已添加 ${name}（${phone}），请在下方勾选权限` });
 };
+window.pickDirInto = async (inputId) => {
+  if (!window.reelDesktop?.pickFolder) return showToast('仅桌面端支持', '请在 Windows 桌面端点击选择文件夹');
+  const p = await window.reelDesktop.pickFolder();
+  if (p) {
+    const el = document.getElementById(inputId);
+    if (el) el.value = p;
+  }
+};
 document.getElementById('btnSaveConfig').onclick = () => {
   db.config.videoRoot = document.getElementById('cfgVideoRoot').value.trim();
   db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
   db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
-  db.config.episode = document.getElementById('cfgEpisode').value;
-  pushState({ title: '目录配置已保存', body: `当前集数：${db.config.episode}` });
+  db.config.episode = getActiveEpisode();
+  pushState({ title: '目录配置已保存', body: `当前集数：${getActiveEpisode()}` });
 };
 document.getElementById('btnScanEpisodes').onclick = async () => {
   const r = await fetch('/api/paths/scan-episodes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoRoot: document.getElementById('cfgVideoRoot').value.trim() }) }).then(x => x.json());
   showToast('扫描完成', r.message || `已识别集数：${r.episodes.join(', ')}`);
 };
 document.getElementById('btnSyncLyEpisode').onclick = async () => {
-  const r = await fetch('/api/ly/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lyRoot: document.getElementById('cfgLyRoot').value.trim(), episode: document.getElementById('cfgEpisode').value }) }).then(x => x.json());
+  const r = await fetch('/api/ly/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lyRoot: document.getElementById('cfgLyRoot').value.trim(), episode: getActiveEpisode() }) }).then(x => x.json());
   showToast('LY 拍屏同步', r.message || `已同步 ${r.synced} 个镜头序列帧`);
 };
 
@@ -1101,21 +1112,36 @@ function addNewEpisode() {
   if (!isAdmin()) return;
   const inp = document.getElementById('newEpName');
   const ep = (inp?.value || '').trim();
-  if (!ep) return showToast('请输入集数', '例如 EP402');
+  if (!ep) return showToast('请输入集数', '例如 EP0405');
   if (!Array.isArray(db.config.episodes)) db.config.episodes = [];
   if (db.config.episodes.includes(ep)) {
     switchEpisode(ep);
     inp.value = '';
+    document.getElementById('newEpModal')?.classList.add('hidden');
     return showToast('集数已存在', `已切换到 ${ep}`);
   }
   db.config.episodes.push(ep);
   activeEpisode = ep;
   localStorage.setItem('reelsync_episode', ep);
   inp.value = '';
+  document.getElementById('newEpModal')?.classList.add('hidden');
   pushState({ title: '已新建集数', body: `新增集数 ${ep}，已切换至该集` });
 }
+document.getElementById('btnOpenNewEpModal')?.addEventListener('click', () => {
+  document.getElementById('newEpModal')?.classList.remove('hidden');
+  setTimeout(() => document.getElementById('newEpName')?.focus(), 50);
+});
 document.getElementById('btnAddEp')?.addEventListener('click', addNewEpisode);
 document.getElementById('newEpName')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') addNewEpisode(); });
+document.getElementById('epSearchInput')?.addEventListener('input', () => renderEpisodeSidebar());
+document.getElementById('btnHideEpSidebar')?.addEventListener('click', () => {
+  document.getElementById('epSidebar')?.classList.add('hidden');
+  document.getElementById('epShowBar')?.classList.remove('hidden');
+});
+document.getElementById('btnShowEpSidebar')?.addEventListener('click', () => {
+  document.getElementById('epSidebar')?.classList.remove('hidden');
+  document.getElementById('epShowBar')?.classList.add('hidden');
+});
 
 document.getElementById('btnOpenConfigFile').onclick = () => {
   if (window.reelDesktop) window.reelDesktop.openConfigFile();

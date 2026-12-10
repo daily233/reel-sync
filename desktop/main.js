@@ -198,6 +198,12 @@ ipcMain.handle('save-local-backup', async (_e, { localDir, makerName, stageLabel
     return { ok: false, error: err.message };
   }
 });
+ipcMain.handle('pick-folder', async () => {
+  const { dialog } = require('electron');
+  const res = await dialog.showOpenDialog(mainWin || undefined, { properties: ['openDirectory'] });
+  if (res.canceled || !res.filePaths.length) return '';
+  return res.filePaths[0];
+});
 ipcMain.on('retry-discover', () => startClientFlow());
 ipcMain.on('promote-to-host', () => {
   activeCfg.mode = 'host';
