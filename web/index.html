@@ -9,25 +9,25 @@
 <body>
   <!-- 顶部导航（未登录时默认隐藏） -->
   <header id="topBar" class="topbar hidden">
-    <div class="brand">
-      <div style="width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#38bdf8,#f59e0b,#a855f7);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;">R</div>
-      <div>
-        <div class="brand-title">
-          <span>ReelSync 镜联</span>
-          <span id="permBadge" class="badge b-green">👑 最高权限</span>
-          <span id="bjClock" class="badge b-muted mono">北京时间加载中...</span>
-          <span id="wsStatus" class="badge b-green">● 已联机</span>
-        </div>
-        <div id="headerPathSummary" class="brand-sub mono">视频：Z:\VideoRoot\EP401\[MP4|FIX]\镜头号.mp4 ｜ 图片：Z:\ImageRoot\制作人\阶段\镜头号_1.png</div>
+    <div id="brandHome" class="brand" style="cursor:pointer;" title="点击回到主页 (ESC)">
+      <div style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#38bdf8,#f59e0b,#a855f7);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;">R</div>
+      <div class="brand-title">
+        <span>ReelSync</span>
+        <span id="permBadge" class="badge b-green">👑 最高权限</span>
+        <span id="bjClock" class="badge b-muted mono">...</span>
+        <span id="wsStatus" class="badge b-green">● 已联机</span>
       </div>
+      <div id="headerPathSummary" class="hidden"></div>
     </div>
-    <div class="nav-actions">
+    <div class="nav-actions" style="position:relative;">
+      <button id="btnToggleTodoWin" class="btn-warn" style="padding:4px 8px;">📌 <span id="todoFloatBadge" class="badge b-red">0</span></button>
       <span id="currentUserLabel" class="badge b-blue">👤 未登录</span>
-      <button id="btnLogout" style="font-size:11px;padding:3px 7px;">退出</button>
-      <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
-      <button id="btnCheckUpdate">🔄 检测更新</button>
-      <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
-      <button id="btnViewManage">⚙ 目录与权限 <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
+      <button id="btnGearMenu" title="设置与更多" style="padding:4px 9px;font-size:14px;">⚙ <span id="pendingRegBadge" class="badge b-red hidden">0</span></button>
+      <div id="gearDropdown" class="ctx-menu hidden" style="right:0;top:36px;min-width:140px;display:flex;flex-direction:column;gap:2px;">
+        <button id="btnViewManage" style="width:100%;text-align:left;border:none;background:transparent;">⚙ 设置</button>
+        <button id="btnCheckUpdate" style="width:100%;text-align:left;border:none;background:transparent;">🔄 检测更新</button>
+        <button id="btnLogout" style="width:100%;text-align:left;border:none;background:transparent;color:#f87171;">🚪 退出登录</button>
+      </div>
     </div>
   </header>
 
@@ -272,7 +272,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="reviewCanvasHint" style="font-size:11px;color:var(--muted);">按住鼠标左键可直接画红圈批注</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button id="btnZoomReview">🔍 放大查看</button>
+              
               <button id="btnDragOriginal" draggable="true">✋ 拖出原图</button>
               <button id="btnDeleteCurFile" style="color:#f87171;">🗑 删除当前文件</button>
               <button id="btnUndoDraw">撤销</button>

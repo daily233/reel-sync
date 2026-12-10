@@ -681,7 +681,7 @@ function renderDrawer() {
   document.getElementById('btnClearDraw')?.classList.toggle('hidden', isVidTrack);
   document.getElementById('btnDeleteCurFile')?.classList.toggle('hidden', !(canUp || canRev) || !curFile);
 
-  document.getElementById('btnZoomReview').onclick = () => {
+  if (document.getElementById('btnZoomReview')) document.getElementById('btnZoomReview').onclick = () => {
     if (!curFile) return;
     const src = curFileUrl || revCanvas.toDataURL();
     document.getElementById('clickImgEl').src = src;
@@ -1167,6 +1167,29 @@ async function doLogin(silent = false) {
   const password = document.getElementById('loginPassword').value;
   const remember = document.getElementById('chkRememberPwd')?.checked;
   const errEl = document.getElementById('loginError');
+  if (IS_OFFLINE) {
+    if (!phone || !password) {
+      if (!silent) { errEl.textContent = '请输入手机号和密码'; errEl.style.color = '#f87171'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (!window.reelDesktop?.authStartHost) {
+      if (!silent) { errEl.textContent = '未搜索到在线主机，请等待管理员上线'; errEl.style.color = '#f87171'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (remember) localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
+    if (!silent) { errEl.textContent = '⏳ 正在验证管理员身份并启动本机为主机...'; errEl.style.color = '#60a5fa'; errEl.classList.remove('hidden'); }
+    try {
+      const res = await window.reelDesktop.authStartHost(phone, password);
+      if (!res?.ok && !silent) {
+        errEl.textContent = res?.error || '未搜索到在线主机，仅管理员可启动主机';
+        errEl.style.color = '#f87171';
+        errEl.classList.remove('hidden');
+      }
+    } catch (e) {
+      if (!silent) { errEl.textContent = '启动失败：' + e.message; errEl.style.color = '#f87171'; errEl.classList.remove('hidden'); }
+    }
+    return;
+  }
   const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, password }) }).then(x => x.json());
   if (!r.ok) {
     if (!silent) { errEl.textContent = r.error || '登录失败'; errEl.classList.remove('hidden'); }
@@ -1205,7 +1228,7 @@ document.getElementById('btnLogout').onclick = () => {
   localStorage.removeItem('reelsync_auth');
   renderAll();
 };
-document.getElementById('btnViewMain').onclick = () => { activePage = 'main'; renderAll(); };
+document.getElementById('brandHome')?.addEventListener('click', () => { activePage = 'main'; closeDrawer(); renderAll(); });
 document.getElementById('btnViewManage').onclick = () => { activePage = 'manage'; renderAll(); };
 document.getElementById('btnSaveLocalDir')?.addEventListener('click', () => {
   const dir = (document.getElementById('cfgLocalImageDir')?.value || '').trim();
@@ -1544,3 +1567,26 @@ window.resolvePrevNote = async (shotId, sk, tk, idx) => {
   if (list[idx]) list[idx].resolvedInVersion = `V${cell.version}`;
   await pushState({ title: '复核完成', body: `${shotId} 该条旧版意见已标记在 V${cell.version} 解决` });
 };
+
+// ==================== v1.3.1 极简齿轮菜单 + Logo/ESC 回主页 + 点击 LY 放大 ====================
+document.getElementById('btnGearMenu')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  document.getElementById('gearDropdown')?.classList.toggle('hidden');
+});
+document.addEventListener('click', () => document.getElementById('gearDropdown')?.classList.add('hidden'));
+document.getElementById('lyCanvas')?.addEventListener('click', () => {
+  if (!selectedTask || !db) return;
+  const shot = db.shots.find(x => x.id === selectedTask.shotId);
+  const framePath = shot?.ly?.frames?.[lyFrame - 1];
+  const src = framePath ? '/api/media?p=' + encodeURIComponent(framePath) : lyCanvas.toDataURL();
+  document.getElementById('clickImgEl').src = src;
+  document.getElementById('clickImgModal').classList.remove('hidden');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const modal = document.getElementById('clickImgModal');
+    if (modal && !modal.classList.contains('hidden')) { modal.classList.add('hidden'); return; }
+    if (selectedTask) { closeDrawer(); return; }
+    if (activePage !== 'main') { activePage = 'main'; renderAll(); }
+  }
+});
