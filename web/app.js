@@ -378,32 +378,34 @@ function renderMasterTable() {
         ${noteHtml}
       </td>
       <td><div class="sub-card ${lyCls}" onclick="openLyDrawer('${shot.id}')"><div style="display:flex;justify-content:space-between;"><span>📁 ${shot.ly.folder}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
-      <td data-col="imgAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'imgAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('imgAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
+      <td data-col="imgAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'imgAssignee','${shot.id}')" ondblclick="openMakerPicker(event,'${shot.id}','imgAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
         <div style="min-height:22px;" ondblclick="openMakerPicker(event,'${shot.id}','imgAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','imgAssignee')">${shot.imgAssignee || ''}</div>
       </td>
       <td>${renderSub('image')}</td>
-      <td data-col="vidAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vidAssignee','${shot.id}')" onmouseenter="onCellMouseEnter('vidAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
+      <td data-col="vidAssignee" data-shot="${shot.id}" onmousedown="onCellMouseDown(event,'vidAssignee','${shot.id}')" ondblclick="openMakerPicker(event,'${shot.id}','vidAssignee')" oncontextmenu="openMakerPicker(event,'${shot.id}','vidAssignee')" onmouseenter="onCellMouseEnter('vidAssignee','${shot.id}')" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
       <td>${vidReviewCell}</td>
     </tr>`;
   }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
 }
-let _editingNoteShotId = null;
 window.editShotNote = (id) => {
   if (!isAdmin()) return;
+  const td = document.querySelector(`td[data-col="id"][data-shot="${id}"]`);
+  if (!td || td.querySelector('.inline-note-inp')) return;
   const s = db.shots.find(x => x.id === id);
   if (!s) return;
-  _editingNoteShotId = id;
-  document.getElementById('noteModalTitle').textContent = '📝 编辑备注 · ' + id;
-  const inp = document.getElementById('noteModalInput');
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.className = 'inline-note-inp';
   inp.value = s.note || '';
-  document.getElementById('noteModal').classList.remove('hidden');
-  setTimeout(() => inp.focus(), 50);
+  inp.placeholder = '输入备注后回车...';
+  inp.style.cssText = 'width:100%;margin-top:4px;padding:3px 6px;font-size:11px;';
+  inp.onclick = (e) => e.stopPropagation();
+  const commit = () => { s.note = inp.value.trim(); pushState(); };
+  inp.onblur = commit;
+  inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } else if (e.key === 'Escape') { inp.remove(); } };
+  td.appendChild(inp);
+  inp.focus();
 };
-document.getElementById('btnSaveNoteModal')?.addEventListener('click', () => {
-  const s = db.shots.find(x => x.id === _editingNoteShotId);
-  if (s) { s.note = (document.getElementById('noteModalInput')?.value || '').trim(); pushState(); }
-  document.getElementById('noteModal')?.classList.add('hidden');
-});
 
 window.updateField = (id, f, v) => { if (!isAdmin()) return; db.shots.find(x => x.id === id)[f] = v; pushState(); };
 window.toggleVfx = (id) => { if (!isAdmin()) return; const s = db.shots.find(x => x.id === id); s.hasVfx = !s.hasVfx; pushState(); };
@@ -533,7 +535,7 @@ function renderDrawer() {
     lyBox.innerHTML = `<div style="color:#fbbf24;font-weight:600;margin-bottom:6px;">🟠 拍屏已改完，待【${db.reviewers.imgReviewer}】决定：</div><div class="grid-2"><button class="btn-danger" onclick="decideLy('${shot.id}',true)">需要改图片（打回 ${shot.imgAssignee}）</button><button class="btn-success" onclick="decideLy('${shot.id}',false)">无需改图（直推视频/特效+视审）</button></div>`;
   } else lyBox.className = 'hidden';
 
-  document.getElementById('lyMarkedList').innerHTML = (shot.ly.markedFrames || []).map(f => `<button onclick="lyFrame=${f};drawLyCanvas(db.shots.find(x=>x.id==='${shot.id}'))" class="btn-warn" style="padding:2px 6px;">📌 F${String(f).padStart(3, '0')}</button>`).join('');
+  document.getElementById('lyMarkedList').innerHTML = (shot.ly.markedFrames || []).map(f => `<span class="badge b-amber" style="cursor:pointer;gap:4px;"><span onclick="lyFrame=${f};drawLyCanvas(db.shots.find(x=>x.id==='${shot.id}'))">📌 F${String(f).padStart(3, '0')}</span><span onclick="event.stopPropagation();removeLyMark('${shot.id}',${f})" title="移除标记" style="color:#f87171;font-weight:700;">✕</span></span>`).join('');
 
   if (drawerMode === 'ly') {
     document.getElementById('btnToggleCompare').classList.add('hidden');
@@ -629,20 +631,26 @@ function renderDrawer() {
             <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：V${cell.version} 当前版</div><video id="cmpVidNew" src="${newUrl}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
           </div>`;
       } else {
+        const m = window.cmpImgMode || 'side';
+        const stageHtml = m === 'overlay'
+          ? `<div style="position:relative;width:100%;max-width:1100px;margin:0 auto;background:#05070a;border-radius:6px;overflow:hidden;"><img src="${oldUrl}" style="width:100%;display:block;object-fit:contain;" /><img id="cmpOverlayTop" src="${newUrl}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:${window.cmpOverlayAlpha ?? 0.5};" /></div><div style="display:flex;align-items:center;gap:8px;justify-content:center;width:100%;"><span style="font-size:11px;color:#fbbf24;">旧版</span><input type="range" min="0" max="100" value="${Math.round((window.cmpOverlayAlpha ?? 0.5)*100)}" oninput="window.cmpOverlayAlpha=this.value/100;document.getElementById('cmpOverlayTop').style.opacity=window.cmpOverlayAlpha" style="width:240px;" /><span style="font-size:11px;color:#34d399;">新版</span></div>`
+          : (m === 'wipe'
+            ? `<div style="position:relative;width:100%;max-width:1100px;margin:0 auto;background:#05070a;border-radius:6px;overflow:hidden;"><img src="${newUrl}" style="width:100%;display:block;object-fit:contain;" /><div id="cmpWipeLayer" style="position:absolute;inset:0;overflow:hidden;clip-path:inset(0 ${100-(window.cmpWipePct ?? 50)}% 0 0);"><img src="${oldUrl}" style="width:100%;height:100%;object-fit:contain;" /></div><div id="cmpWipeLine" style="position:absolute;top:0;bottom:0;left:${window.cmpWipePct ?? 50}%;width:2px;background:#3b82f6;pointer-events:none;"></div></div><div style="display:flex;align-items:center;gap:8px;justify-content:center;width:100%;"><span style="font-size:11px;color:#fbbf24;">A 旧版</span><input type="range" min="0" max="100" value="${window.cmpWipePct ?? 50}" oninput="window.cmpWipePct=+this.value;document.getElementById('cmpWipeLayer').style.clipPath='inset(0 '+(100-this.value)+'% 0 0)';document.getElementById('cmpWipeLine').style.left=this.value+'%'" style="width:280px;" /><span style="font-size:11px;color:#34d399;">B 新版</span></div>`
+            : `<div class="grid-2" style="width:100%;"><div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;text-align:center;">旧版：${prevVer?.label || '上一版'} (${oldF?.name || ''})</div><img src="${oldUrl}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${oldUrl}')" /></div><div><div style="font-size:11px;color:#34d399;margin-bottom:4px;text-align:center;">新版：V${cell.version} (${newF?.name || ''})</div><img id="cmpRightImg" src="${newUrl}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${newUrl}')" /></div></div>`);
         verCmpPane.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span style="font-weight:700;color:#60a5fa;">🔀 图片对比：${prevVer?.label || '上一版'} vs V${cell.version} 当前版</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
+            <div style="display:flex;gap:4px;">
+              <button onclick="window.cmpImgMode='side';renderDrawer()" class="${m==='side'?'btn-primary':''}" style="padding:3px 8px;">◫ 并排</button>
+              <button onclick="window.cmpImgMode='overlay';renderDrawer()" class="${m==='overlay'?'btn-primary':''}" style="padding:3px 8px;">◐ 叠加</button>
+              <button onclick="window.cmpImgMode='wipe';renderDrawer()" class="${m==='wipe'?'btn-primary':''}" style="padding:3px 8px;">⇄ A/B卷帘</button>
+            </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <select onchange="cmpLeftIdx=+this.value;renderDrawer()" style="padding:2px 5px;">${oldFiles.map((f, i) => `<option value="${i}" ${i === cmpLeftIdx ? 'selected' : ''}>旧图 ${i + 1}</option>`).join('')}</select>
               <select onchange="cmpRightIdx=+this.value;renderDrawer()" style="padding:2px 5px;">${newFiles.map((f, i) => `<option value="${i}" ${i === cmpRightIdx ? 'selected' : ''}>新图 ${i + 1}</option>`).join('')}</select>
-              <button id="btnHoldOldImg" class="btn-warn" style="padding:3px 8px;" onmousedown="document.getElementById('cmpRightImg').src='${oldUrl}'" onmouseup="document.getElementById('cmpRightImg').src='${newUrl}'" onmouseleave="document.getElementById('cmpRightImg').src='${newUrl}'">👁 按住看旧版 / 松开看新版</button>
-              <button onclick="verCompareMode=false;renderDrawer()" style="padding:3px 8px;">✕ 退出对比</button>
+              ${m==='side' ? `<button class="btn-warn" style="padding:3px 8px;" onmousedown="document.getElementById('cmpRightImg').src='${oldUrl}'" onmouseup="document.getElementById('cmpRightImg').src='${newUrl}'" onmouseleave="document.getElementById('cmpRightImg').src='${newUrl}'">👁 按住看旧版</button>` : ''}
+              <button onclick="verCompareMode=false;renderDrawer()" style="padding:3px 8px;">✕ 退出</button>
             </div>
-          </div>
-          <div class="grid-2">
-            <div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;">旧版：${prevVer?.label || '上一版'} (${oldF?.name || ''})</div><img src="${oldUrl}" style="width:100%;max-height:260px;object-fit:contain;background:#000;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${oldUrl}')" /></div>
-            <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：V${cell.version} (${newF?.name || ''})</div><img id="cmpRightImg" src="${newUrl}" style="width:100%;max-height:260px;object-fit:contain;background:#000;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,'${newUrl}')" /></div>
-          </div>`;
+          </div>${stageHtml}`;
       }
     } else {
       verCmpPane.classList.add('hidden');
@@ -870,6 +878,7 @@ window.decideLy = (id, needImg) => {
 function isCellSelected(col, shotId) { return selCol === col && selShots.has(shotId); }
 function syncSelClasses() { document.querySelectorAll('#masterTableBody td[data-col]').forEach(td => td.classList.toggle('cell-selected', isCellSelected(td.dataset.col, td.dataset.shot))); }
 window.onCellMouseDown = (e, col, shotId) => {
+  if (e.button !== 0) return;
   if (!isAdmin() || ['SELECT', 'BUTTON', 'TEXTAREA', 'INPUT'].includes(e.target.tagName)) return;
   const idx = db.shots.findIndex(s => s.id === shotId);
   if (e.shiftKey && selCol === col && dragAnchorIdx >= 0 && idx >= 0) {
@@ -1590,14 +1599,7 @@ document.getElementById('btnGearMenu')?.addEventListener('click', (e) => {
   document.getElementById('gearDropdown')?.classList.toggle('hidden');
 });
 document.addEventListener('click', () => document.getElementById('gearDropdown')?.classList.add('hidden'));
-document.getElementById('lyCanvas')?.addEventListener('click', () => {
-  if (!selectedTask || !db) return;
-  const shot = db.shots.find(x => x.id === selectedTask.shotId);
-  const framePath = shot?.ly?.frames?.[lyFrame - 1];
-  const src = framePath ? '/api/media?p=' + encodeURIComponent(framePath) : lyCanvas.toDataURL();
-  document.getElementById('clickImgEl').src = src;
-  document.getElementById('clickImgModal').classList.remove('hidden');
-});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     const modal = document.getElementById('clickImgModal');
@@ -1706,3 +1708,48 @@ document.addEventListener('click', () => {
   document.getElementById('colFilterPopover')?.classList.add('hidden');
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
 });
+
+// ==================== v1.5.0 移除拍屏标记 + 画面左右拖拽 Scrub 播放 ====================
+window.removeLyMark = (shotId, frame) => {
+  const s = db.shots.find(x => x.id === shotId);
+  if (!s) return;
+  s.ly.markedFrames = (s.ly.markedFrames || []).filter(x => x !== frame);
+  pushState();
+};
+(function initDragScrub() {
+  let lyDrag = false, lyStartX = 0, lyStartF = 1;
+  const lc = document.getElementById('lyCanvas');
+  if (lc) {
+    lc.draggable = false;
+    lc.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      lyDrag = true; lyStartX = e.clientX; lyStartF = lyFrame;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!lyDrag || !selectedTask || !db) return;
+      const shot = db.shots.find(x => x.id === selectedTask.shotId);
+      if (!shot) return;
+      const total = shot.ly.totalFrames || shot.ly.frames?.length || 48;
+      const delta = Math.round((e.clientX - lyStartX) / 8);
+      lyFrame = Math.max(1, Math.min(total, lyStartF + delta));
+      drawLyCanvas(shot);
+    });
+    window.addEventListener('mouseup', () => { lyDrag = false; });
+  }
+  let vidDrag = false, vidStartX = 0, vidStartT = 0;
+  const rv = document.getElementById('reviewVideo');
+  if (rv) {
+    rv.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !rv.duration) return;
+      const rect = rv.getBoundingClientRect();
+      if (e.clientY > rect.bottom - 42) return; // 留出底部原生控制条
+      vidDrag = true; vidStartX = e.clientX; vidStartT = rv.currentTime;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!vidDrag || !rv.duration) return;
+      const dt = ((e.clientX - vidStartX) / 260) * Math.min(rv.duration, 10);
+      rv.currentTime = Math.max(0, Math.min(rv.duration, vidStartT + dt));
+    });
+    window.addEventListener('mouseup', () => { vidDrag = false; });
+  }
+})();

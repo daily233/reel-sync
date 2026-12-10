@@ -107,15 +107,13 @@
         </div>
       </div>
 
-      <!-- 当前集数 + 自动前缀新增镜头 -->
+      <!-- 当前集数 + 极简新增镜头（前缀在管理页配置，自动拼接） -->
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:2px 4px;">
-        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
           <b id="currentEpTitle" class="mono" style="font-size:20px;color:#60a5fa;letter-spacing:0.5px;">EP401</b>
-          <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:4px;">
-            <input id="shotPrefix" type="text" value="LQ" title="项目前缀" class="mono" style="width:46px;padding:4px 6px;text-align:center;" />
-            <span id="shotPrefixPreview" class="mono" style="font-size:12px;color:var(--muted);">_EP401_SC</span>
-            <input id="manualShotId" type="text" placeholder="数字如 001" class="mono" style="width:92px;padding:4px 7px;" />
-            <button id="btnManualAddShot" class="btn-primary" style="padding:4px 10px;">+ 新增镜头</button>
+          <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:6px;">
+            <input id="manualShotId" type="text" placeholder="镜头号如 001" class="mono" style="width:110px;height:30px;padding:4px 8px;" />
+            <button id="btnManualAddShot" class="btn-primary" style="height:30px;padding:0 12px;">+ 新建</button>
           </div>
         </div>
         <span id="selectionStatus" class="mono" style="font-size:12px;color:#60a5fa;"></span>
