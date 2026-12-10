@@ -994,6 +994,8 @@ async function doLogin(silent = false) {
   if (!db) {
     try { db = await fetch('/api/state').then(x => x.json()); } catch {}
   }
+  const epSearch = document.getElementById('epSearchInput');
+  if (epSearch) epSearch.value = '';
   document.getElementById('loginModal').classList.add('hidden');
   renderAll();
 }
