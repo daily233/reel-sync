@@ -22,14 +22,23 @@
       </div>
     </div>
     <div class="nav-actions">
-      <span style="color:var(--muted);font-size:12px;">当前身份：</span>
-      <select id="roleSelect"></select>
+      <span id="currentUserLabel" class="badge b-blue">👤 未登录</span>
       <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
       <button id="btnCheckUpdate">🔄 检测更新</button>
       <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
       <button id="btnViewManage">⚙ 目录与权限</button>
     </div>
   </header>
+
+  <!-- 首次启动登录绑定身份弹窗（绑定后锁定，不可随意切换他人身份） -->
+  <div id="loginModal" class="lightbox hidden" style="z-index:100;">
+    <div class="card" style="width:360px;max-width:92vw;display:flex;flex-direction:column;gap:12px;">
+      <div style="font-size:16px;font-weight:700;">👤 登录 ReelSync 镜联</div>
+      <div style="font-size:12px;color:var(--muted);">请选择你的账号绑定本机（绑定后不可随意切换他人身份）：</div>
+      <select id="loginRoleSelect" style="width:100%;padding:8px;"></select>
+      <button id="btnConfirmLogin" class="btn-primary" style="padding:8px;">确认绑定并进入</button>
+    </div>
+  </div>
 
   <!-- 镜头主页 -->
   <main id="page-main" class="container">
@@ -130,7 +139,7 @@
       <span>📌 桌面置顶待办 <span id="todoFloatRole" style="color:var(--muted);font-weight:400;"></span></span>
       <div style="display:flex;gap:4px;">
         <button id="btnMinTodoWin" style="padding:2px 6px;">—</button>
-        <button onclick="document.getElementById('todoFloatingWin').classList.add('hidden')" style="padding:2px 6px;">✕</button>
+        <button onclick="IS_TODO_ONLY ? window.close() : document.getElementById('todoFloatingWin').classList.add('hidden')" style="padding:2px 6px;">✕</button>
       </div>
     </div>
     <div id="todoFloatBody" class="todo-float-body"></div>

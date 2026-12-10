@@ -79,7 +79,7 @@ function createTodoWindow() {
   if (!serverUrl) return;
   if (todoWin) { todoWin.focus(); return; }
   todoWin = new BrowserWindow({
-    width: 360, height: 460, alwaysOnTop: true, frame: true, resizable: true,
+    width: 350, height: 460, alwaysOnTop: true, frame: false, resizable: true,
     title: 'ReelSync - 桌面置顶待办', icon: ICON_PATH,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });

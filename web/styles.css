@@ -110,7 +110,8 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
   background: var(--card); border: 2px solid var(--primary); border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0,0,0,0.5); overflow: hidden;
 }
-.todo-float-hdr { padding: 8px 12px; background: rgba(59,130,246,0.18); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; cursor: move; font-weight: 600; font-size: 12px; }
+.todo-float-hdr { padding: 8px 12px; background: rgba(59,130,246,0.18); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; cursor: move; font-weight: 600; font-size: 12px; -webkit-app-region: drag; }
+.todo-float-hdr button { -webkit-app-region: no-drag; }
 .todo-float-body { padding: 10px; max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 
 /* Context Menu & Modals */

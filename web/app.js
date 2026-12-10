@@ -2,7 +2,7 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 
 let db = null;
-let currentRole = localStorage.getItem('reelsync_role') || '图片审核人（阿明）';
+let currentRole = localStorage.getItem('reelsync_role') || '';
 let activePage = 'main';
 let filters = { ly: '', vfx: '', imgMaker: '', imgComment: '', vidMaker: '', vidComment: '' };
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
@@ -153,14 +153,21 @@ function renderThumbStrip(imgs) {
 
 // ==================== 5. 渲染：角色、周期、筛选统计、主表格 ====================
 function renderRoleOptions() {
-  const rs = document.getElementById('roleSelect');
+  const lbl = document.getElementById('currentUserLabel');
+  if (currentRole) {
+    lbl.textContent = `👤 ${currentRole}`;
+    document.getElementById('loginModal').classList.add('hidden');
+    return;
+  }
+  if (IS_TODO_ONLY) return;
   const allRoles = [
     ...db.members.admins.map(n => ({ v: n, t: `👑 ${n}` })),
     ...db.members.imgMakers.map(n => ({ v: n, t: `🖼 ${n}（图片制作）` })),
     ...db.members.vidMakers.map(n => ({ v: n, t: `🎬 ${n}（视频/特效制作）` }))
   ];
-  rs.innerHTML = allRoles.map(r => `<option value="${r.v}" ${r.v === currentRole ? 'selected' : ''}>${r.t}</option>`).join('');
-  if (!allRoles.some(r => r.v === currentRole)) { currentRole = allRoles[0].v; rs.value = currentRole; }
+  const sel = document.getElementById('loginRoleSelect');
+  sel.innerHTML = allRoles.map(r => `<option value="${r.v}">${r.t}</option>`).join('');
+  document.getElementById('loginModal').classList.remove('hidden');
 }
 
 function renderDeadlines() {
@@ -741,7 +748,12 @@ document.getElementById('btnSyncLyEpisode').onclick = async () => {
 };
 
 // 全局事件
-document.getElementById('roleSelect').onchange = (e) => { currentRole = e.target.value; localStorage.setItem('reelsync_role', currentRole); renderAll(); };
+document.getElementById('btnConfirmLogin').onclick = () => {
+  currentRole = document.getElementById('loginRoleSelect').value;
+  localStorage.setItem('reelsync_role', currentRole);
+  document.getElementById('loginModal').classList.add('hidden');
+  renderAll();
+};
 document.getElementById('btnViewMain').onclick = () => { activePage = 'main'; renderAll(); };
 document.getElementById('btnViewManage').onclick = () => { if (isAdmin()) { activePage = 'manage'; renderAll(); } };
 ['Image', 'Vfx', 'Video'].forEach(cap => {
