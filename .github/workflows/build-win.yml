@@ -30,18 +30,10 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Build ReelSync-Host (主机端)
+      - name: Build Unified ReelSync (统一单端)
         run: |
-          node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8')); p.reelSyncMode='host'; p.build.productName='ReelSync-Host'; p.build.nsis.shortcutName='ReelSync 主机端'; fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
           npm run build:win
           New-Item -ItemType Directory -Force -Path release_out
-          Copy-Item dist/*.exe release_out/
-
-      - name: Build ReelSync-Client (组员端)
-        run: |
-          Remove-Item -Recurse -Force dist
-          node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8')); p.reelSyncMode='client'; p.build.productName='ReelSync-Client'; p.build.nsis.shortcutName='ReelSync 组员端'; fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
-          npm run build:win
           Copy-Item dist/*.exe release_out/
 
       - name: Upload Windows artifacts
@@ -56,11 +48,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.pkg.outputs.version }}
-          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 主机端 + 组员端)
+          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 统一版)
           body: |
-            ### ReelSync v${{ steps.pkg.outputs.version }}
-            - **👑 主机端**：`ReelSync-Host ${{ steps.pkg.outputs.version }}.exe`（绿色版） / `Setup`（安装版）
-            - **👥 组员端**：`ReelSync-Client ${{ steps.pkg.outputs.version }}.exe`（绿色版） / `Setup`（安装版）
+            ### ReelSync v${{ steps.pkg.outputs.version }}（统一单端版）
+            - 全员统一安装一个软件：`ReelSync Setup ${{ steps.pkg.outputs.version }}.exe`（安装版）或 `ReelSync ${{ steps.pkg.outputs.version }}.exe`（绿色版）
+            - 自动连接局域网在线主机；仅超级管理员或已授权的第二管理员在主控离线时可认证启动主机。
           files: |
             release_out/*.exe
 
@@ -70,10 +62,10 @@ jobs:
           repository: daily233/reel-sync-releases
           token: ${{ secrets.RELEASE_TOKEN }}
           tag_name: v${{ steps.pkg.outputs.version }}
-          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 主机端 + 组员端)
+          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 统一版)
           body: |
-            ### ReelSync v${{ steps.pkg.outputs.version }} 公开下载
-            - **👑 主机端**：`ReelSync-Host ${{ steps.pkg.outputs.version }}.exe` / `Setup`
-            - **👥 组员端**：`ReelSync-Client ${{ steps.pkg.outputs.version }}.exe` / `Setup`
+            ### ReelSync v${{ steps.pkg.outputs.version }} 公开下载（统一单端版）
+            - `ReelSync Setup ${{ steps.pkg.outputs.version }}.exe`（推荐，支持软件内静默自动更新）
+            - `ReelSync ${{ steps.pkg.outputs.version }}.exe`（免安装绿色版）
           files: |
             release_out/*.exe

@@ -53,6 +53,12 @@ function connectWS() {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'state:sync') {
       db = msg.payload;
+      if (window.reelDesktop?.syncAdminsCache && Array.isArray(db?.users)) {
+        const admins = db.users
+          .filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.manage))
+          .map(u => ({ phone: u.phone, password: u.password, name: u.name }));
+        window.reelDesktop.syncAdminsCache(admins);
+      }
       renderAll();
     } else if (msg.type === 'notify' && msg.payload) {
       showToast(msg.payload.title, msg.payload.body);

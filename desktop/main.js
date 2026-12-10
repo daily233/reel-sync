@@ -209,10 +209,46 @@ ipcMain.handle('pick-folder', async () => {
   return res.filePaths[0];
 });
 ipcMain.on('retry-discover', () => startClientFlow());
-ipcMain.on('promote-to-host', () => {
-  activeCfg.mode = 'host';
-  fs.writeFileSync(activeCfgPath, JSON.stringify(activeCfg, null, 2), 'utf8');
-  startHostFlow();
+function getAdminsCachePath() {
+  return path.join(app.getPath('userData'), 'reelsync.admins.json');
+}
+function loadAuthorizedAdmins() {
+  const list = [{ phone: '16606620702', password: '456963', name: '管理员' }];
+  try {
+    const p = getAdminsCachePath();
+    if (fs.existsSync(p)) {
+      const cached = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (Array.isArray(cached)) cached.forEach(a => { if (a?.phone && a?.password) list.push(a); });
+    }
+  } catch {}
+  try {
+    const dbPath = path.join(app.getPath('userData'), 'reelsync.json');
+    if (fs.existsSync(dbPath)) {
+      const d = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+      (d.users || []).filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.manage)).forEach(u => list.push({ phone: u.phone, password: u.password, name: u.name }));
+    }
+  } catch {}
+  return list;
+}
+ipcMain.on('sync-admins-cache', (_e, admins) => {
+  try {
+    if (Array.isArray(admins)) fs.writeFileSync(getAdminsCachePath(), JSON.stringify(admins, null, 2), 'utf8');
+  } catch {}
+});
+ipcMain.handle('auth-start-host', async (_e, { phone, password }) => {
+  const found = await discoverLanHost(1500);
+  if (found) {
+    serverUrl = found;
+    ensureMainWin().loadURL(serverUrl);
+    return { ok: true, connectedToExisting: true };
+  }
+  const admins = loadAuthorizedAdmins();
+  const matched = admins.find(a => String(a.phone) === String(phone).trim() && String(a.password) === String(password));
+  if (!matched) {
+    return { ok: false, error: '认证失败：账号密码错误，或你不是已授权的管理员（无权启动主机）' };
+  }
+  await startHostFlow();
+  return { ok: true };
 });
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (filePath && fs.existsSync(filePath)) {
@@ -220,14 +256,24 @@ ipcMain.on('start-file-drag', (event, filePath) => {
   }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const res = loadOrCreateConfig();
   activeCfg = res.cfg;
   activeCfgPath = res.cfgPath;
   process.env.REELSYNC_CONFIG_PATH = activeCfgPath;
 
-  if (activeCfg.mode === 'host') startHostFlow();
-  else startClientFlow();
+  // 统一单端启动逻辑：先搜局域网在线主机；若本机已设为 host 且局域网无其他主机，则自动启动为主机；否则进入客户端/等待认证页
+  if (activeCfg.mode === 'host') {
+    const existing = await discoverLanHost(1500);
+    if (existing) {
+      serverUrl = existing;
+      ensureMainWin().loadURL(serverUrl);
+    } else {
+      startHostFlow();
+    }
+  } else {
+    startClientFlow();
+  }
 
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) ensureMainWin(); });
 });

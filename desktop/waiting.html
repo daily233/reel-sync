@@ -2,27 +2,57 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>ReelSync - 等待主控服务端</title>
+  <title>ReelSync - 等待主机上线</title>
   <style>
+    * { box-sizing: border-box; }
     body { margin:0; font-family:"Segoe UI","Microsoft YaHei",sans-serif; background:#0f1218; color:#e6edf5; display:flex; align-items:center; justify-content:center; height:100vh; }
-    .box { background:#171c24; border:1px solid #2a3342; border-radius:12px; padding:28px 32px; max-width:440px; width:90%; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.45); }
-    h2 { margin:0 0 8px; font-size:18px; }
-    p { margin:0 0 18px; font-size:13px; color:#8b98ab; line-height:1.6; }
+    .box { background:#171c24; border:1px solid #2a3342; border-radius:12px; padding:24px 28px; max-width:410px; width:92%; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.45); }
+    h2 { margin:0 0 8px; font-size:17px; }
+    p { margin:0 0 16px; font-size:12px; color:#8b98ab; line-height:1.6; }
     .btns { display:flex; flex-direction:column; gap:10px; }
+    input { width:100%; padding:8px 10px; border-radius:6px; border:1px solid #2a3342; background:#0f1218; color:#e6edf5; font-size:12px; }
     button { padding:9px 14px; border-radius:7px; border:1px solid #2a3342; background:#1e2530; color:#e6edf5; font-size:13px; cursor:pointer; font-weight:600; }
     button:hover { border-color:#3b82f6; }
     .primary { background:#3b82f6; border-color:#3b82f6; color:#fff; }
-    .warn { background:rgba(245,158,11,0.15); border-color:rgba(245,158,11,0.45); color:#fbbf24; }
+    .warn { background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fbbf24; }
+    details { text-align:left; border:1px solid #2a3342; border-radius:8px; padding:10px; background:#0f1218; margin-top:4px; }
+    summary { cursor:pointer; font-size:12px; font-weight:600; color:#fbbf24; user-select:none; }
+    .err { color:#f87171; font-size:11px; margin-top:6px; display:none; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h2>⏳ 正在等待主控服务端上线…</h2>
-    <p>当前为<b>组员模式（client）</b>，未在局域网搜到主控服务端。<br/>为防止数据分裂，组员端不会私自启动主控；主控开机后将自动连接。</p>
+    <h2>⏳ 未检测到在线主机</h2>
+    <p>局域网内当前没有在线的 ReelSync 主机。<br/>普通组员请等待管理员上线后自动连接；<br/>仅<b>超级管理员</b>或<b>已授权的第二管理员</b>在主管理员离线时可认证启动主机。</p>
     <div class="btns">
-      <button class="primary" onclick="window.reelDesktop.retryDiscover()">🔄 重新搜索局域网主控</button>
-      <button onclick="window.reelDesktop.openConfigFile()">📄 打开配置文件（手动填 serverUrl）</button>
+      <button class="primary" onclick="window.reelDesktop.retryDiscover()">🔄 重新搜索局域网主机</button>
+      <details>
+        <summary>👑 管理员认证启动本机为主机</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+          <input id="adminPhone" type="tel" placeholder="管理员手机号" />
+          <input id="adminPwd" type="password" placeholder="管理员密码（按回车验证）" />
+          <div id="errMsg" class="err"></div>
+          <button class="warn" onclick="verifyHost()">✅ 验证并启动主机</button>
+        </div>
+      </details>
+      <button onclick="window.reelDesktop.openConfigFile()" style="font-size:11px;padding:6px;">📄 打开配置文件（手动填主机地址）</button>
     </div>
   </div>
+  <script>
+    async function verifyHost() {
+      const phone = document.getElementById('adminPhone').value.trim();
+      const password = document.getElementById('adminPwd').value;
+      const err = document.getElementById('errMsg');
+      err.style.display = 'none';
+      const r = await window.reelDesktop.authStartHost(phone, password);
+      if (!r.ok) {
+        err.textContent = r.error || '认证失败：无管理员权限';
+        err.style.display = 'block';
+      }
+    }
+    ['adminPhone', 'adminPwd'].forEach(id => {
+      document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') verifyHost(); });
+    });
+  </script>
 </body>
 </html>
