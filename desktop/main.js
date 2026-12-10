@@ -14,7 +14,7 @@ function loadOrCreateConfig() {
     serverUrl: '',            // 留空时组员端自动通过局域网 UDP 发现主机端
     port: 3456,
     autoCheckUpdate: true,
-    githubRepo: 'daily233/reel-sync',
+    githubRepo: 'daily233/reel-sync-releases',
     githubToken: ''
   };
   const exeDir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');

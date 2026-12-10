@@ -293,7 +293,7 @@ app.post('/api/login', (req, res) => {
 app.get('/api/check-update', async (_req, res) => {
   const pkg = require(path.join(__dirname, '..', 'package.json'));
   const currentVersion = pkg.version;
-  let repo = 'daily233/reel-sync', token = '';
+  let repo = 'daily233/reel-sync-releases', token = '';
   if (process.env.REELSYNC_CONFIG_PATH && fs.existsSync(process.env.REELSYNC_CONFIG_PATH)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));

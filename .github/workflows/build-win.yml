@@ -21,6 +21,12 @@ jobs:
         with:
           node-version: 22
 
+      - name: Read version from package.json
+        id: pkg
+        run: |
+          $ver = node -p "require('./package.json').version"
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
       - name: Install dependencies
         run: npm install
 
@@ -41,19 +47,34 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ReelSync-Windows-Host-and-Client
+          name: ReelSync-v${{ steps.pkg.outputs.version }}-Windows
           path: |
             release_out/*.exe
           if-no-files-found: error
 
-      - name: Create or Update Release
+      - name: Publish Release to private repo (daily233/reel-sync)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-beta
-          name: ReelSync v1.0.0-beta (Windows 主机端 + 组员端)
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 主机端 + 组员端)
           body: |
-            ### 零配置使用说明（换电脑也无需手动改配置）
-            - **👑 主机端（`ReelSync-Host 1.0.0.exe` / `Setup`）**：仅审核人/主控电脑运行，双击直接启动局域网服务端并向局域网广播。
-            - **👥 组员端（`ReelSync-Client 1.0.0.exe` / `Setup`）**：发给所有组员，双击自动在局域网搜主机端并直连，绝不会私自变主控。
+            ### ReelSync v${{ steps.pkg.outputs.version }}
+            - **👑 主机端**：`ReelSync-Host ${{ steps.pkg.outputs.version }}.exe`（绿色版） / `Setup`（安装版）
+            - **👥 组员端**：`ReelSync-Client ${{ steps.pkg.outputs.version }}.exe`（绿色版） / `Setup`（安装版）
+          files: |
+            release_out/*.exe
+
+      - name: Mirror Release to public repo (daily233/reel-sync-releases)
+        if: ${{ secrets.RELEASE_TOKEN != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: daily233/reel-sync-releases
+          token: ${{ secrets.RELEASE_TOKEN }}
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 主机端 + 组员端)
+          body: |
+            ### ReelSync v${{ steps.pkg.outputs.version }} 公开下载
+            - **👑 主机端**：`ReelSync-Host ${{ steps.pkg.outputs.version }}.exe` / `Setup`
+            - **👥 组员端**：`ReelSync-Client ${{ steps.pkg.outputs.version }}.exe` / `Setup`
           files: |
             release_out/*.exe
