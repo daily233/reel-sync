@@ -1,0 +1,48 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build Windows executable (.exe)
+        run: npm run build:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReelSync-Windows
+          path: |
+            dist/*.exe
+          if-no-files-found: error
+
+      - name: Create or Update Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-beta
+          name: ReelSync v1.0.0-beta (Windows 测试版)
+          body: |
+            ### 使用说明（双击即用，无需安装 Node.js）
+            - **主控电脑（审核人）**：直接双击运行 `ReelSync 1.0.0.exe`（绿色版），会自动内置启动局域网服务端（端口 `3456`）并打开桌面端。
+            - **组员电脑**：在 `ReelSync 1.0.0.exe` 同目录下新建一个 `server.txt`，里面写上主控电脑的局域网地址（例如 `http://192.168.1.50:3456`），双击运行即可联机。
+          files: |
+            dist/*.exe

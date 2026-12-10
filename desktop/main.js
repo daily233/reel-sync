@@ -2,9 +2,21 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-const SERVER_URL = process.env.REELSYNC_SERVER || 'http://127.0.0.1:3456';
 const ICON_PATH = path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
+// 读取同目录下的 server.txt（组员只需在 exe 同目录放一个 server.txt 写上 http://主控IP:3456 即可连局域网服务端）
+function resolveServerUrl() {
+  if (process.env.REELSYNC_SERVER) return process.env.REELSYNC_SERVER.trim();
+  const exeDir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');
+  const cfgFile = path.join(exeDir, 'server.txt');
+  if (fs.existsSync(cfgFile)) {
+    const line = fs.readFileSync(cfgFile, 'utf8').trim();
+    if (line.startsWith('http')) return line;
+  }
+  return null; // 未指定远程地址时，自动在本机内置启动局域网服务端
+}
+
+let serverUrl = 'http://127.0.0.1:3456';
 let mainWin = null;
 let todoWin = null;
 
@@ -23,7 +35,7 @@ function createMainWindow() {
     }
   });
   mainWin.setMenuBarVisibility(false);
-  mainWin.loadURL(SERVER_URL);
+  mainWin.loadURL(serverUrl);
   mainWin.on('closed', () => {
     mainWin = null;
     if (todoWin) todoWin.close();
@@ -31,10 +43,7 @@ function createMainWindow() {
 }
 
 function createTodoWindow() {
-  if (todoWin) {
-    todoWin.focus();
-    return;
-  }
+  if (todoWin) { todoWin.focus(); return; }
   todoWin = new BrowserWindow({
     width: 360,
     height: 460,
@@ -50,29 +59,29 @@ function createTodoWindow() {
     }
   });
   todoWin.setMenuBarVisibility(false);
-  todoWin.loadURL(`${SERVER_URL}/?mode=todo`);
+  todoWin.loadURL(`${serverUrl}/?mode=todo`);
   todoWin.on('closed', () => { todoWin = null; });
 }
 
 ipcMain.on('open-todo-window', () => createTodoWindow());
-
-// 原生文件拖出：把共享盘上的无损原图/序列帧直接拖入 PS / AE / PR
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (filePath && fs.existsSync(filePath)) {
-    event.sender.startDrag({
-      file: filePath,
-      icon: path.join(__dirname, '..', 'assets', 'icon.png')
-    });
+    event.sender.startDrag({ file: filePath, icon: path.join(__dirname, '..', 'assets', 'icon.png') });
   }
 });
 
 app.whenReady().then(() => {
-  createMainWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
-  });
+  const remote = resolveServerUrl();
+  if (remote) {
+    serverUrl = remote;
+    createMainWindow();
+  } else {
+    // 内置启动局域网服务端，双击 exe 即可同时跑服务端+桌面端！
+    process.env.REELSYNC_DATA_DIR = path.join(app.getPath('userData'), 'data');
+    require(path.join(__dirname, '..', 'server', 'index.js'));
+    setTimeout(createMainWindow, 600);
+  }
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
 });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

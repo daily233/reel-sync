@@ -7,7 +7,7 @@ const multer = require('multer');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3456;
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.REELSYNC_DATA_DIR || path.join(__dirname, 'data');
 const COMMENT_IMG_DIR = path.join(DATA_DIR, 'comment_images');
 const DB_FILE = path.join(DATA_DIR, 'reelsync.json');
 
