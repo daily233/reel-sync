@@ -279,7 +279,7 @@ app.post('/api/register', (req, res) => {
     id: 'u_' + Date.now(),
     name, phone, password,
     status: 'pending',
-    perms: { all: false, imgMake: false, imgReview: false, vidMake: false, vidReview: false, manage: false }
+    perms: { all: false, imgMake: true, imgReview: false, vidMake: true, vidReview: false, manage: false }
   };
   db.users.push(newUser);
   saveDB();

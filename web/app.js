@@ -101,7 +101,8 @@ function getImgReviewers() {
 function getVidReviewers() {
   return getUsers().filter(u => u.status !== 'pending' && u.perms && (u.perms.all || u.perms.vidReview)).map(u => u.name);
 }
-function getReviewer(tk) { return tk === 'image' ? db.reviewers.imgReviewer : db.reviewers.vidReviewer; }
+function canReviewTrack(tk) { return tk === 'image' ? hasPerm('imgReview') : hasPerm('vidReview'); }
+function getReviewer(tk) { return tk === 'image' ? '图片组长' : '视频组长'; }
 function getAssignee(shot, tk) { return tk === 'image' ? shot.imgAssignee : (tk === 'vfx' ? (shot.vfxAssignee || shot.vidAssignee) : shot.vidAssignee); }
 function isStageDone(shot, sk) { return shot.stages[sk].image.status === 'approved' && shot.stages[sk].video.status === 'approved'; }
 function getActiveStageKey(shot) {
@@ -443,7 +444,7 @@ function renderDrawer() {
   const { stageKey, trackKey } = selectedTask;
   const cell = getCell(shot, stageKey, trackKey), meta = getStatusMeta(cell.status, stageKey);
   const assignee = getAssignee(shot, trackKey), reviewer = getReviewer(trackKey);
-  const canUp = isAdmin() || assignee === currentRole, canRev = reviewer === currentRole;
+  const canUp = isAdmin() || assignee === currentRole, canRev = canReviewTrack(trackKey);
 
   reviewPane.classList.remove('hidden'); document.getElementById('dwActionPanel').classList.remove('hidden'); document.getElementById('dwHistoryWrap').classList.remove('hidden');
   document.getElementById('btnToggleCompare').classList.toggle('hidden', trackKey !== 'image');
@@ -688,20 +689,20 @@ function renderTodoFloat() {
   const items = [];
   db.shots.forEach(s => {
     const ak = getActiveStageKey(s);
-    if (s.ly.animFixState === 'wait_img_reviewer' && currentRole === db.reviewers.imgReviewer) items.push({ shotId: s.id, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
+    if (s.ly.animFixState === 'wait_img_reviewer' && hasPerm('imgReview')) items.push({ shotId: s.id, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
     if (s.hasVfx) {
       const vk = getActiveVfxKey(s);
       if (vk !== 'done') {
         const vc = s.vfx[vk];
         if ((vc.status === 'todo' || vc.status === 'rework') && getAssignee(s, 'vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效·${vk === 'draft' ? '初稿' : '导审'}`, sub: vc.latestComment || '待上传' });
-        if (vc.status === 'pending' && getReviewer('vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
+        if (vc.status === 'pending' && canReviewTrack('vfx')) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
       }
     }
     if (ak !== 'done') {
       ['image', 'video'].forEach(tk => {
         const c = s.stages[ak][tk];
         if ((c.status === 'todo' || c.status === 'rework') && getAssignee(s, tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '待上传' });
-        if ((c.status === 'pending' || c.status === 'wait_confirm') && getReviewer(tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
+        if ((c.status === 'pending' || c.status === 'wait_confirm') && canReviewTrack(tk)) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
       });
     }
   });
@@ -721,9 +722,6 @@ function renderManage() {
   document.getElementById('cfgImageRoot').value = db.config.imageRoot;
   document.getElementById('cfgLyRoot').value = db.config.lyRoot;
   document.getElementById('cfgEpisode').innerHTML = db.config.episodes.map(e => `<option value="${e}" ${e === db.config.episode ? 'selected' : ''}>${e}</option>`).join('');
-  const optList = (arr, sel) => arr.map(a => `<option value="${a}" ${a === sel ? 'selected' : ''}>${a}</option>`).join('');
-  document.getElementById('globalImgReviewer').innerHTML = optList(getImgReviewers(), db.reviewers.imgReviewer);
-  document.getElementById('globalVidReviewer').innerHTML = optList(getVidReviewers(), db.reviewers.vidReviewer);
 
   const pendingUsers = getUsers().filter(u => u.status === 'pending');
   const pendingBox = document.getElementById('pendingRegBox');
@@ -805,9 +803,7 @@ document.getElementById('btnSaveConfig').onclick = () => {
   db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
   db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
   db.config.episode = document.getElementById('cfgEpisode').value;
-  db.reviewers.imgReviewer = document.getElementById('globalImgReviewer').value;
-  db.reviewers.vidReviewer = document.getElementById('globalVidReviewer').value;
-  pushState({ title: '配置已保存', body: `当前集数：${db.config.episode}` });
+  pushState({ title: '目录配置已保存', body: `当前集数：${db.config.episode}` });
 };
 document.getElementById('btnScanEpisodes').onclick = async () => {
   const r = await fetch('/api/paths/scan-episodes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoRoot: document.getElementById('cfgVideoRoot').value.trim() }) }).then(x => x.json());
