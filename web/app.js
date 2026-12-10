@@ -981,14 +981,14 @@ function renderTodoFloat() {
       if (vk !== 'done') {
         const vc = s.vfx[vk];
         if ((vc.status === 'todo' || vc.status === 'rework') && getAssignee(s, 'vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效·${vk === 'draft' ? '初稿' : '导审'}`, sub: vc.latestComment || '待上传' });
-        if (vc.status === 'pending' && canReviewTrack('vfx')) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
+        if (['pending', 'director_review', 'pending_1080'].includes(vc.status) && canReviewTrack('vfx')) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
       }
     }
     if (ak !== 'done') {
       ['image', 'video'].forEach(tk => {
         const c = s.stages[ak][tk];
         if ((c.status === 'todo' || c.status === 'rework') && getAssignee(s, tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '待上传' });
-        if ((c.status === 'pending' || c.status === 'wait_confirm') && canReviewTrack(tk)) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
+        if (['pending', 'wait_confirm', 'director_review', 'pending_1080'].includes(c.status) && canReviewTrack(tk)) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
       });
     }
   });
@@ -1786,7 +1786,11 @@ window.setQuickStatus = (shotId, sk, tk, nextStatus) => {
   const cell = shot ? getCell(shot, sk, tk) : null;
   if (cell) {
     cell.status = nextStatus;
-    pushState();
+    const notifyMap = { pending: '待审', director_review: '导审', pending_1080: '1080待审' };
+    const notify = notifyMap[nextStatus]
+      ? { title: `新审核待办 → ${getReviewer(tk)}`, body: `${shotId} 状态已切换为【${notifyMap[nextStatus]}】，请审核` }
+      : null;
+    pushState(notify);
   }
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
 };
