@@ -138,7 +138,10 @@ function getStatusMeta(status, stageKey) {
     todo: { label: '待制作', cls: 'b-blue' },
     pending: { label: '待审核', cls: 'b-amber' },
     wait_confirm: { label: '待确认', cls: 'b-cyan' },
-    approved: { label: '已通过', cls: 'b-green' }
+    director_review: { label: '导审', cls: 'b-purple' },
+    upscale_1080: { label: '升1080', cls: 'b-cyan' },
+    pending_1080: { label: '1080待审', cls: 'b-amber' },
+    approved: { label: '已完成', cls: 'b-green' }
   };
   return map[status] || map.locked;
 }
@@ -345,9 +348,10 @@ function renderMasterTable() {
     const renderSub = (tk) => {
       if (ak === 'done') return `<div style="text-align:center;color:#34d399;padding:8px;">✅ 导审通过</div>`;
       const cell = shot.stages[ak][tk], meta = getStatusMeta(cell.status, ak);
-      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" onclick="openTaskDrawer('${shot.id}','${ak}','${tk}')">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span class="badge ${meta.cls}">${meta.label}</span><span style="color:#60a5fa;font-size:11px;">侧边窗 →</span></div>
-        ${cell.latestComment ? `<div class="comment-box">${cell.latestComment}${renderThumbStrip(cell.latestImages)}</div>` : `<div style="margin-top:4px;font-size:11px;color:var(--muted);">暂无意见</div>`}
+      const stClick = (admin && tk === 'video') ? `onclick="event.stopPropagation();openStatusPicker(event,'${shot.id}','${ak}','video')" title="点击切换状态" style="cursor:pointer;"` : '';
+      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" style="max-width:240px;" onclick="openTaskDrawer('${shot.id}','${ak}','${tk}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span class="badge ${meta.cls}" ${stClick}>${meta.label}${admin && tk === 'video' ? ' ▾' : ''}</span></div>
+        ${cell.latestComment ? `<div class="comment-box" style="white-space:normal;word-break:break-word;">${cell.latestComment}${renderThumbStrip(cell.latestImages)}</div>` : ''}
       </div>`;
     };
 
@@ -357,7 +361,8 @@ function renderMasterTable() {
     const vidReviewCell = vfxInProg
       ? (() => {
           const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status, vfxAk);
-          return `<div class="sub-card alert-amber" onclick="openTaskDrawer('${shot.id}','${vfxAk}','vfx')"><div style="display:flex;justify-content:space-between;"><span style="color:#fbbf24;font-weight:600;">✨ 特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}">${vm.label}</span></div>${vc.latestComment ? `<div class="comment-box">${vc.latestComment}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
+          const vstClick = admin ? `onclick="event.stopPropagation();openStatusPicker(event,'${shot.id}','${vfxAk}','vfx')" title="点击切换状态" style="cursor:pointer;"` : '';
+          return `<div class="sub-card alert-amber" style="max-width:240px;" onclick="openTaskDrawer('${shot.id}','${vfxAk}','vfx')"><div style="display:flex;justify-content:space-between;gap:6px;"><span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}" ${vstClick}>${vm.label}${admin ? ' ▾' : ''}</span></div>${vc.latestComment ? `<div class="comment-box" style="white-space:normal;word-break:break-word;">${vc.latestComment}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
         })()
       : `${collapsedVfx}${renderSub('video')}`;
 
@@ -504,7 +509,7 @@ document.getElementById('btnToggleAnnotate')?.addEventListener('click', () => {
 
 window.openLyDrawer = (id) => { stopLy(); drawerMode = 'ly'; compareMode = false; verCompareMode = false; annotateMode = false; selectedTask = { shotId: id }; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
 window.openTaskDrawer = (id, sk, tk) => { stopLy(); drawerMode = 'task'; compareMode = false; verCompareMode = false; annotateMode = false; selectedTask = { shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
-window.closeDrawer = () => { stopLy(); drawerMode = null; selectedTask = null; compareMode = false; verCompareMode = false; annotateMode = false; document.getElementById('drawerOverlay').classList.add('hidden'); document.getElementById('sideDrawer').classList.add('hidden'); };
+window.closeDrawer = () => { window._draftCommentText = ''; stopLy(); drawerMode = null; selectedTask = null; compareMode = false; verCompareMode = false; annotateMode = false; document.getElementById('drawerOverlay').classList.add('hidden'); document.getElementById('sideDrawer').classList.add('hidden'); };
 document.getElementById('btnToggleCompare').onclick = () => { compareMode = !compareMode; renderDrawer(); };
 
 function renderDrawer() {
@@ -775,7 +780,7 @@ function renderDrawer() {
   } else if (cell.status === 'pending') {
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#fbbf24;">⏳ 等待 ${reviewer} 审核</div>` : `
       ${trackKey === 'vfx' && stageKey === 'director' ? `<div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:#fbbf24;">✨ 特效通过后推送给：</span><select id="vfxNextMaker">${getVidMakers().map(u => `<option value="${u}" ${u === shot.vidAssignee ? 'selected' : ''}>${u}</option>`).join('')}</select></div>` : ''}
-      <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见（支持 Ctrl+V 粘贴截图作为返修参考图）..."></textarea>
+      <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见（支持 Ctrl+V 粘贴截图）...">${window._draftCommentText || ""}</textarea>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
         <button id="btnAddCmtImg">📎 添加参考图</button><input id="cmtImgInput" type="file" multiple accept="image/*" class="hidden" />
         <select id="deferSelect"><option value="">难点不保留</option><option value="screening">📌 保留至【审片】</option><option value="director">📌 保留至【导审】</option></select>
@@ -1263,7 +1268,7 @@ function manualAddShot() {
   let rawId = (inp?.value || '').trim();
   const pfx = (document.getElementById('shotPrefix')?.value || 'LQ').trim();
   if (pfx) localStorage.setItem('reelsync_shot_prefix', pfx);
-  const id = /^\d+$/.test(rawId) ? `${pfx ? pfx + '_' : ''}${getActiveEpisode()}_SC${rawId.padStart(3, '0')}` : rawId;
+  const mId = rawId.match(/^(\d+)([a-zA-Z]*)$/); const id = mId ? `${pfx ? pfx + '_' : ''}${getActiveEpisode()}_SC${mId[1].padStart(3, '0')}${mId[2]}` : rawId;
   if (!id) return showToast('请输入镜头号', '例如 SC01_001');
   if (getEpShots().some(s => s.id === id)) return showToast('镜头已存在', `${getActiveEpisode()} 中已有 ${id}`);
   db.shots.push({
@@ -1753,3 +1758,35 @@ window.removeLyMark = (shotId, frame) => {
     window.addEventListener('mouseup', () => { vidDrag = false; });
   }
 })();
+
+// ==================== v1.5.2 视频/特效状态角标快捷切换 ====================
+const QUICK_STATUSES = [
+  ['todo', '待制作'],
+  ['pending', '待审'],
+  ['rework', '返修'],
+  ['director_review', '导审'],
+  ['upscale_1080', '升1080'],
+  ['pending_1080', '1080待审'],
+  ['approved', '已完成']
+];
+window.openStatusPicker = (e, shotId, sk, tk) => {
+  if (!isAdmin()) return;
+  e.preventDefault(); e.stopPropagation();
+  const menu = document.getElementById('makerPickerMenu');
+  if (!menu) return;
+  menu.innerHTML = QUICK_STATUSES.map(([val, label]) =>
+    `<button onclick="setQuickStatus('${shotId}','${sk}','${tk}','${val}')" style="width:100%;text-align:left;border:none;background:transparent;">${label}</button>`
+  ).join('');
+  menu.style.left = Math.min(e.clientX, window.innerWidth - 140) + 'px';
+  menu.style.top = Math.min(e.clientY + 6, window.innerHeight - 240) + 'px';
+  menu.classList.remove('hidden');
+};
+window.setQuickStatus = (shotId, sk, tk, nextStatus) => {
+  const shot = db.shots.find(x => x.id === shotId);
+  const cell = shot ? getCell(shot, sk, tk) : null;
+  if (cell) {
+    cell.status = nextStatus;
+    pushState();
+  }
+  document.getElementById('makerPickerMenu')?.classList.add('hidden');
+};
