@@ -104,11 +104,22 @@ function saveDB() {
 }
 
 // ==================== 3. 共享盘不分大小写目录识别 ====================
+function normEpName(s) {
+  return String(s || '').trim().toLowerCase().replace(/^ep0*/i, 'ep').replace(/^0+/, '');
+}
 function findSubdirCaseInsensitive(parentDir, targetName) {
-  if (!fs.existsSync(parentDir)) return path.join(parentDir, targetName);
-  const entries = fs.readdirSync(parentDir, { withFileTypes: true });
-  const match = entries.find(e => e.isDirectory() && e.name.toLowerCase() === targetName.toLowerCase());
-  return match ? path.join(parentDir, match.name) : path.join(parentDir, targetName);
+  const cleanParent = String(parentDir || '').trim().replace(/[\\/]+$/, '');
+  const cleanTarget = String(targetName || '').trim();
+  if (!cleanParent || !fs.existsSync(cleanParent)) return path.join(cleanParent, cleanTarget);
+  try {
+    const entries = fs.readdirSync(cleanParent, { withFileTypes: true }).filter(e => e.isDirectory());
+    const exact = entries.find(e => e.name.toLowerCase() === cleanTarget.toLowerCase());
+    if (exact) return path.join(cleanParent, exact.name);
+    const normT = normEpName(cleanTarget);
+    const fuzzy = entries.find(e => normEpName(e.name) === normT);
+    if (fuzzy) return path.join(cleanParent, fuzzy.name);
+  } catch {}
+  return path.join(cleanParent, cleanTarget);
 }
 
 function buildArchiveDir(shot, stageKey, trackKey) {
@@ -185,7 +196,14 @@ app.post('/api/ly/sync', (req, res) => {
   db.config.lyRoot = lyRoot;
   const epDir = findSubdirCaseInsensitive(lyRoot, ep);
   if (!fs.existsSync(epDir)) {
-    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}（请确认共享盘或 UNC 路径可访问）` });
+    let hint = '';
+    try {
+      if (fs.existsSync(lyRoot)) {
+        const avail = fs.readdirSync(lyRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).slice(0, 8);
+        if (avail.length) hint = `；该目录下实际有：${avail.join(', ')}（请先切换到对应集数）`;
+      }
+    } catch {}
+    return res.json({ ok: true, synced: 0, message: `未找到目录 ${epDir}${hint || '（请确认共享盘或 UNC 路径可访问）'}` });
   }
   const mrDir = findSubdirCaseInsensitive(epDir, 'MovieRenders');
   const scanDir = fs.existsSync(mrDir) ? mrDir : epDir;
