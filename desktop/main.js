@@ -119,7 +119,7 @@ async function startClientFlow() {
     serverUrl = found;
     win.loadURL(serverUrl);
   } else {
-    win.loadFile(path.join(__dirname, 'waiting.html'));
+    win.loadFile(path.join(__dirname, '..', 'web', 'index.html'), { query: { offline: '1' } });
   }
 }
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ReelSync 镜联 - 多人联动镜头审核工具</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <!-- 顶部导航（未登录时默认隐藏） -->
@@ -34,9 +34,12 @@
   <!-- 独立登录 / 注册界面（默认显示，登录后隐藏） -->
   <div id="loginModal" class="lightbox" style="z-index:100;background:var(--bg);">
     <div class="card" style="width:380px;max-width:92vw;display:flex;flex-direction:column;gap:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
         <div style="font-size:16px;font-weight:700;">🔐 ReelSync 镜联</div>
-        <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;">🔄 检测更新</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span id="loginHostStatus" class="badge b-green" style="cursor:pointer;" title="主机连接状态">● 已连主机</span>
+          <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;">🔄 检测更新</button>
+        </div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
         <button id="tabLogin" class="btn-primary">登录</button>
@@ -71,7 +74,7 @@
         <span style="font-weight:700;font-size:13px;">📺 集数 <span id="epCountBadge" class="badge b-muted">0</span></span>
         <button id="btnHideEpSidebar" title="隐藏侧边栏" style="padding:2px 6px;font-size:11px;">◀</button>
       </div>
-      <input id="epSearchInput" type="search" placeholder="🔍 搜索集数..." style="width:100%;padding:5px 7px;" />
+      <input id="epSearchInput" type="search" autocomplete="off" placeholder="🔍 搜索集数..." style="width:100%;padding:5px 7px;" />
       <div id="epSidebarList" class="ep-list"></div>
       <div id="epAddWrap" style="padding-top:6px;border-top:1px solid var(--border);">
         <button id="btnOpenNewEpModal" class="btn-primary" style="width:100%;">+ 新建集数</button>
@@ -287,6 +290,6 @@
   <div id="clickImgModal" class="lightbox hidden" onclick="this.classList.add('hidden')"><img id="clickImgEl" src="" onclick="event.stopPropagation()" /></div>
   <div id="toastContainer" class="toasts"></div>
 
-  <script src="/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

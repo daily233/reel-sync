@@ -1,5 +1,6 @@
 // ReelSync (镜联) Client App — 100% 本地零外网依赖 + WebSocket 局域网实时联动
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
+const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
 let db = null;
 let currentRole = localStorage.getItem('reelsync_role') || '';
@@ -1194,15 +1195,29 @@ async function handleCheckUpdate() {
 document.getElementById('btnCheckUpdate').onclick = handleCheckUpdate;
 document.getElementById('btnLoginCheckUpdate').onclick = handleCheckUpdate;
 
-fetch('/api/info').then(r => r.json()).then(info => {
-  const el = document.getElementById('wsStatus');
-  if (el && info.lanUrl) {
-    el.textContent = `● 主控地址 ${info.lanUrl}`;
-    el.title = '点击复制局域网主控地址';
-    el.style.cursor = 'pointer';
-    el.onclick = () => { navigator.clipboard?.writeText(info.lanUrl); showToast('已复制主控地址', info.lanUrl); };
+if (IS_OFFLINE) {
+  const st = document.getElementById('loginHostStatus');
+  if (st) {
+    st.textContent = '○ 未搜到主机（点击重试）';
+    st.className = 'badge b-amber';
+    st.onclick = () => window.reelDesktop?.retryDiscover();
   }
-}).catch(() => {});
+  try {
+    const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
+    if (saved?.phone) document.getElementById('loginPhone').value = saved.phone;
+    if (saved?.password) document.getElementById('loginPassword').value = saved.password;
+  } catch {}
+} else {
+  fetch('/api/info').then(r => r.json()).then(info => {
+    const el = document.getElementById('wsStatus');
+    if (el && info.lanUrl) {
+      el.textContent = `● 主控地址 ${info.lanUrl}`;
+      el.title = '点击复制局域网主控地址';
+      el.style.cursor = 'pointer';
+      el.onclick = () => { navigator.clipboard?.writeText(info.lanUrl); showToast('已复制主控地址', info.lanUrl); };
+    }
+  }).catch(() => {});
 
-fetch('/api/state').then(r => r.json()).then(data => { if (!db) { db = data; renderAll(); } }).catch(() => {});
-connectWS();
+  fetch('/api/state').then(r => r.json()).then(data => { if (!db) { db = data; renderAll(); } }).catch(() => {});
+  connectWS();
+}
