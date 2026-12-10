@@ -4,12 +4,14 @@ const fs = require('fs');
 const dgram = require('dgram');
 
 const ICON_PATH = path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-const APP_VERSION = require(path.join(__dirname, '..', 'package.json')).version;
+const PKG = require(path.join(__dirname, '..', 'package.json'));
+const APP_VERSION = PKG.version;
+const BUILTIN_MODE = PKG.reelSyncMode || 'client'; // 由主机端/组员端打包决定，零配置！
 
 function loadOrCreateConfig() {
   const defaultCfg = {
-    mode: 'client',           // 默认组员模式（绝不私自变主控）；主控电脑设为 'host'
-    serverUrl: '',            // 留空时自动通过局域网 UDP 发现主控；也可手动填 http://主控IP:3456
+    mode: BUILTIN_MODE,
+    serverUrl: '',            // 留空时组员端自动通过局域网 UDP 发现主机端
     port: 3456,
     autoCheckUpdate: true,
     githubRepo: 'daily233/reel-sync',

@@ -24,25 +24,36 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Build Windows executable (.exe)
-        run: npm run build:win
+      - name: Build ReelSync-Host (主机端)
+        run: |
+          node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8')); p.reelSyncMode='host'; p.build.productName='ReelSync-Host'; p.build.nsis.shortcutName='ReelSync 主机端'; fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
+          npm run build:win
+          New-Item -ItemType Directory -Force -Path release_out
+          Copy-Item dist/*.exe release_out/
+
+      - name: Build ReelSync-Client (组员端)
+        run: |
+          Remove-Item -Recurse -Force dist
+          node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json','utf8')); p.reelSyncMode='client'; p.build.productName='ReelSync-Client'; p.build.nsis.shortcutName='ReelSync 组员端'; fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
+          npm run build:win
+          Copy-Item dist/*.exe release_out/
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ReelSync-Windows
+          name: ReelSync-Windows-Host-and-Client
           path: |
-            dist/*.exe
+            release_out/*.exe
           if-no-files-found: error
 
       - name: Create or Update Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0-beta
-          name: ReelSync v1.0.0-beta (Windows 测试版)
+          name: ReelSync v1.0.0-beta (Windows 主机端 + 组员端)
           body: |
-            ### 使用说明（双击即用，无需安装 Node.js）
-            - **主控电脑（审核人）**：直接双击运行 `ReelSync 1.0.0.exe`（绿色版），会自动内置启动局域网服务端（端口 `3456`）并打开桌面端。
-            - **组员电脑**：在 `ReelSync 1.0.0.exe` 同目录下新建一个 `server.txt`，里面写上主控电脑的局域网地址（例如 `http://192.168.1.50:3456`），双击运行即可联机。
+            ### 零配置使用说明（换电脑也无需手动改配置）
+            - **👑 主机端（`ReelSync-Host 1.0.0.exe` / `Setup`）**：仅审核人/主控电脑运行，双击直接启动局域网服务端并向局域网广播。
+            - **👥 组员端（`ReelSync-Client 1.0.0.exe` / `Setup`）**：发给所有组员，双击自动在局域网搜主机端并直连，绝不会私自变主控。
           files: |
-            dist/*.exe
+            release_out/*.exe
