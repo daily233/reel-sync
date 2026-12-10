@@ -530,6 +530,8 @@ function renderDrawer() {
 
   const isVidTrack = trackKey === 'video' || trackKey === 'vfx';
   const curFile = cell.files[activeFileIndex] || cell.files[0] || null;
+  const curFilePath = curFile?.diskPath || curFile?.path || '';
+  const curFileUrl = curFile?.url || (curFilePath ? `/api/media?p=${encodeURIComponent(curFilePath)}` : '');
   const revCanvas = document.getElementById('reviewCanvas');
   const revVideo = document.getElementById('reviewVideo');
   const hintEl = document.getElementById('reviewCanvasHint');
@@ -537,11 +539,15 @@ function renderDrawer() {
     revCanvas?.classList.add('hidden');
     revVideo?.classList.remove('hidden');
     if (hintEl) hintEl.textContent = curFile ? `🎬 ${curFile.name}` : '尚未上传视频';
-    const nextSrc = curFile?.diskPath ? `/api/media?p=${encodeURIComponent(curFile.diskPath)}` : '';
-    if (revVideo && revVideo.getAttribute('data-src') !== nextSrc) {
-      revVideo.setAttribute('data-src', nextSrc);
-      if (nextSrc) { revVideo.src = nextSrc; revVideo.load(); }
+    if (revVideo && revVideo.getAttribute('data-src') !== curFileUrl) {
+      revVideo.setAttribute('data-src', curFileUrl);
+      if (curFileUrl) { revVideo.src = curFileUrl; revVideo.load(); }
       else { revVideo.removeAttribute('src'); revVideo.load(); }
+    }
+    if (revVideo) {
+      revVideo.onerror = () => {
+        if (hintEl && curFileUrl) hintEl.textContent = `⚠ 视频编码暂不支持网页直播（如 H.265/MOV），请转 H.264 MP4 或在共享盘直接播放`;
+      };
     }
   } else {
     revCanvas?.classList.remove('hidden');
@@ -556,7 +562,7 @@ function renderDrawer() {
 
   document.getElementById('btnZoomReview').onclick = () => {
     if (!curFile) return;
-    const src = curFile.diskPath ? `/api/media?p=${encodeURIComponent(curFile.diskPath)}` : revCanvas.toDataURL();
+    const src = curFileUrl || revCanvas.toDataURL();
     document.getElementById('clickImgEl').src = src;
     document.getElementById('clickImgModal').classList.remove('hidden');
   };
