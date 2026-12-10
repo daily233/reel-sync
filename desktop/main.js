@@ -1,22 +1,48 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 const ICON_PATH = path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+const APP_VERSION = require(path.join(__dirname, '..', 'package.json')).version;
 
-// 读取同目录下的 server.txt（组员只需在 exe 同目录放一个 server.txt 写上 http://主控IP:3456 即可连局域网服务端）
-function resolveServerUrl() {
-  if (process.env.REELSYNC_SERVER) return process.env.REELSYNC_SERVER.trim();
+// 读取或自动生成配置文件 reelsync.config.json（优先放在 userData 确保可写，若 exe 同目录有也自动读取）
+function loadOrCreateConfig() {
+  const defaultCfg = {
+    mode: 'host',             // 'host' = 本机内置启动服务端；'client' = 连接局域网远程服务端
+    serverUrl: '',            // client 模式时填主控电脑地址，如 http://192.168.1.50:3456
+    port: 3456,
+    autoCheckUpdate: true,
+    githubRepo: 'daily233/reel-sync',
+    githubToken: ''           // 私密仓库检测更新时可填 GitHub Token（留空则直接打开 Releases 页面）
+  };
+
   const exeDir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');
-  const cfgFile = path.join(exeDir, 'server.txt');
-  if (fs.existsSync(cfgFile)) {
-    const line = fs.readFileSync(cfgFile, 'utf8').trim();
-    if (line.startsWith('http')) return line;
+  const portableCfgPath = path.join(exeDir, 'reelsync.config.json');
+  const userCfgPath = path.join(app.getPath('userData'), 'reelsync.config.json');
+
+  // 兼容旧版 server.txt
+  const legacyServerTxt = path.join(exeDir, 'server.txt');
+  if (fs.existsSync(legacyServerTxt)) {
+    const line = fs.readFileSync(legacyServerTxt, 'utf8').trim();
+    if (line.startsWith('http')) defaultCfg.serverUrl = line;
   }
-  return null; // 未指定远程地址时，自动在本机内置启动局域网服务端
+
+  let cfgPath = fs.existsSync(portableCfgPath) ? portableCfgPath : userCfgPath;
+  if (!fs.existsSync(cfgPath)) {
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify(defaultCfg, null, 2), 'utf8');
+    return { cfg: defaultCfg, cfgPath };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return { cfg: { ...defaultCfg, ...parsed }, cfgPath };
+  } catch {
+    return { cfg: defaultCfg, cfgPath };
+  }
 }
 
 let serverUrl = 'http://127.0.0.1:3456';
+let activeCfgPath = '';
 let mainWin = null;
 let todoWin = null;
 
@@ -26,7 +52,7 @@ function createMainWindow() {
     height: 880,
     minWidth: 1080,
     minHeight: 680,
-    title: 'ReelSync 镜联 - 多人联动镜头审核工具',
+    title: `ReelSync 镜联 v${APP_VERSION}`,
     icon: ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -64,6 +90,8 @@ function createTodoWindow() {
 }
 
 ipcMain.on('open-todo-window', () => createTodoWindow());
+ipcMain.on('open-config-file', () => { if (activeCfgPath) shell.openPath(activeCfgPath); });
+ipcMain.on('open-external-url', (_e, url) => { if (url) shell.openExternal(url); });
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (filePath && fs.existsSync(filePath)) {
     event.sender.startDrag({ file: filePath, icon: path.join(__dirname, '..', 'assets', 'icon.png') });
@@ -71,13 +99,18 @@ ipcMain.on('start-file-drag', (event, filePath) => {
 });
 
 app.whenReady().then(() => {
-  const remote = resolveServerUrl();
+  const { cfg, cfgPath } = loadOrCreateConfig();
+  activeCfgPath = cfgPath;
+  process.env.REELSYNC_CONFIG_PATH = cfgPath;
+
+  const remote = process.env.REELSYNC_SERVER || (cfg.serverUrl && cfg.serverUrl.startsWith('http') ? cfg.serverUrl : '');
   if (remote) {
     serverUrl = remote;
     createMainWindow();
   } else {
-    // 内置启动局域网服务端，双击 exe 即可同时跑服务端+桌面端！
+    process.env.PORT = String(cfg.port || 3456);
     process.env.REELSYNC_DATA_DIR = path.join(app.getPath('userData'), 'data');
+    serverUrl = `http://127.0.0.1:${process.env.PORT}`;
     require(path.join(__dirname, '..', 'server', 'index.js'));
     setTimeout(createMainWindow, 600);
   }

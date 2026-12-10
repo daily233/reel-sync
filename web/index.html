@@ -25,6 +25,7 @@
       <span style="color:var(--muted);font-size:12px;">当前身份：</span>
       <select id="roleSelect"></select>
       <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
+      <button id="btnCheckUpdate">🔄 检测更新</button>
       <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
       <button id="btnViewManage">⚙ 目录与权限</button>
     </div>
@@ -89,7 +90,8 @@
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;">
         <span style="font-weight:700;font-size:14px;">📁 共享盘目录与多集自动识别（不分大小写识别 MP4 / FIX）</span>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btnOpenConfigFile">📄 打开配置文件</button>
           <button id="btnScanEpisodes">🔍 扫描视频总目录集数</button>
           <button id="btnSyncLyEpisode" class="btn-primary">🔄 一键同步本集 LY 拍屏</button>
         </div>

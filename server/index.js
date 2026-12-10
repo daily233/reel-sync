@@ -281,6 +281,35 @@ app.get('/api/media', (req, res) => {
   res.sendFile(path.resolve(p));
 });
 
+// 检测 GitHub Releases 最新版本
+app.get('/api/check-update', async (_req, res) => {
+  const pkg = require(path.join(__dirname, '..', 'package.json'));
+  const currentVersion = pkg.version;
+  let repo = 'daily233/reel-sync', token = '';
+  if (process.env.REELSYNC_CONFIG_PATH && fs.existsSync(process.env.REELSYNC_CONFIG_PATH)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));
+      if (cfg.githubRepo) repo = cfg.githubRepo;
+      if (cfg.githubToken) token = cfg.githubToken;
+    } catch {}
+  }
+  const releasesUrl = `https://github.com/${repo}/releases`;
+  try {
+    const headers = { 'User-Agent': 'ReelSync-App', Accept: 'application/vnd.github+json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    if (!resp.ok) {
+      return res.json({ ok: true, currentVersion, hasUpdate: false, releasesUrl, message: '私密仓库检测更新需在 reelsync.config.json 填入 githubToken，或点击直接打开 Releases 页面查看。' });
+    }
+    const data = await resp.json();
+    const latestTag = (data.tag_name || '').replace(/^v/i, '');
+    const hasUpdate = Boolean(latestTag && latestTag !== currentVersion);
+    res.json({ ok: true, currentVersion, latestVersion: latestTag || currentVersion, hasUpdate, releasesUrl: data.html_url || releasesUrl });
+  } catch (e) {
+    res.json({ ok: true, currentVersion, hasUpdate: false, releasesUrl, message: `网络检测失败（内网离线环境），当前版本 v${currentVersion}` });
+  }
+});
+
 function getLanIp() {
   const nets = os.networkInterfaces();
   for (const list of Object.values(nets)) {

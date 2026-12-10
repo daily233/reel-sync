@@ -780,4 +780,19 @@ function renderAll() {
   if (selectedTask) renderDrawer();
 }
 
+document.getElementById('btnOpenConfigFile').onclick = () => {
+  if (window.reelDesktop) window.reelDesktop.openConfigFile();
+  else showToast('配置文件说明', 'Windows 桌面端点击此按钮可直接用记事本打开 reelsync.config.json');
+};
+document.getElementById('btnCheckUpdate').onclick = async () => {
+  const r = await fetch('/api/check-update').then(x => x.json());
+  const openUrl = (u) => window.reelDesktop ? window.reelDesktop.openExternalUrl(u) : window.open(u, '_blank');
+  if (r.hasUpdate) {
+    showToast(`发现新版本 v${r.latestVersion}`, `当前 v${r.currentVersion}，点击下方前往下载：<br><a href="#" onclick="event.preventDefault();" style="color:#60a5fa;text-decoration:underline;">正在打开 Releases 页面...</a>`);
+    openUrl(r.releasesUrl);
+  } else {
+    showToast(`检测更新 (当前 v${r.currentVersion})`, r.message || '当前已是最新版本！');
+  }
+};
+
 connectWS();
