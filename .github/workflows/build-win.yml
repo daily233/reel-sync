@@ -65,7 +65,6 @@ jobs:
             release_out/*.exe
 
       - name: Mirror Release to public repo (daily233/reel-sync-releases)
-        if: ${{ secrets.RELEASE_TOKEN != '' }}
         uses: softprops/action-gh-release@v2
         with:
           repository: daily233/reel-sync-releases
