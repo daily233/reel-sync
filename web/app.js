@@ -705,15 +705,36 @@ function renderManage() {
   const permKeys = ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage'];
   document.getElementById('memberListWrap').innerHTML = getUsers().map(u => `
     <tr>
-      <td style="font-weight:700;">${u.name}</td>
-      <td class="mono">${u.phone}</td>
-      <td class="mono">${u.password}</td>
+      <td><input value="${u.name}" onchange="editUserField('${u.id}','name',this.value)" style="width:90px;font-weight:700;" /></td>
+      <td><input value="${u.phone}" onchange="editUserField('${u.id}','phone',this.value)" class="mono" style="width:115px;" /></td>
+      <td><input value="${u.password}" onchange="editUserField('${u.id}','password',this.value)" class="mono" style="width:80px;" /></td>
       ${permKeys.map(pk => `<td style="text-align:center;"><input type="checkbox" ${u.perms?.[pk] ? 'checked' : ''} onchange="toggleUserPerm('${u.id}','${pk}',this.checked)" /></td>`).join('')}
-      <td style="text-align:center;"><button onclick="removeMember('${u.id}')" style="color:#f87171;">移除</button></td>
+      <td style="text-align:center;white-space:nowrap;">
+        ${u.status === 'pending' ? `<button onclick="approveUser('${u.id}')" class="btn-success" style="padding:2px 6px;margin-right:4px;">✅ 批准</button>` : ''}
+        <button onclick="removeMember('${u.id}')" style="color:#f87171;">移除</button>
+      </td>
     </tr>
   `).join('');
 }
 
+window.editUserField = (uid, field, val) => {
+  const u = getUsers().find(x => x.id === uid);
+  if (!u || !val.trim()) return;
+  const oldName = u.name;
+  u[field] = val.trim();
+  if (field === 'name') {
+    if (currentRole === oldName) { currentRole = u.name; localStorage.setItem('reelsync_role', currentRole); }
+    if (db.reviewers.imgReviewer === oldName) db.reviewers.imgReviewer = u.name;
+    if (db.reviewers.vidReviewer === oldName) db.reviewers.vidReviewer = u.name;
+  }
+  pushState();
+};
+window.approveUser = (uid) => {
+  const u = getUsers().find(x => x.id === uid);
+  if (!u) return;
+  u.status = 'approved';
+  pushState({ title: '已批准新成员', body: `${u.name}（${u.phone}）已批准加入，现在可以登录！` });
+};
 window.toggleUserPerm = (uid, pk, checked) => {
   const u = getUsers().find(x => x.id === uid);
   if (!u) return;
@@ -736,7 +757,7 @@ document.getElementById('btnAddMember').onclick = () => {
   const password = document.getElementById('newMemberPwd').value.trim() || '123456';
   if (!name || !phone) return showToast('请填写完整', '请输入姓名和手机号');
   if (getUsers().some(u => u.phone === phone)) return showToast('手机号已存在', '该手机号已注册');
-  db.users.push({ id: 'u_' + Date.now(), name, phone, password, perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } });
+  db.users.push({ id: 'u_' + Date.now(), name, phone, password, status: 'approved', perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } });
   document.getElementById('newMemberName').value = '';
   document.getElementById('newMemberPhone').value = '';
   pushState({ title: '添加成员成功', body: `已添加 ${name}（${phone}），请在下方勾选权限` });
@@ -759,8 +780,20 @@ document.getElementById('btnSyncLyEpisode').onclick = async () => {
   showToast('LY 拍屏同步', r.message || `已同步 ${r.synced} 个镜头序列帧`);
 };
 
-// 手机号 + 密码登录与退出
-document.getElementById('btnConfirmLogin').onclick = async () => {
+// 登录 / 注册切换 + 回车登录
+document.getElementById('tabLogin').onclick = () => {
+  document.getElementById('tabLogin').className = 'btn-primary';
+  document.getElementById('tabRegister').className = '';
+  document.getElementById('loginForm').classList.remove('hidden');
+  document.getElementById('registerForm').classList.add('hidden');
+};
+document.getElementById('tabRegister').onclick = () => {
+  document.getElementById('tabRegister').className = 'btn-primary';
+  document.getElementById('tabLogin').className = '';
+  document.getElementById('registerForm').classList.remove('hidden');
+  document.getElementById('loginForm').classList.add('hidden');
+};
+async function doLogin() {
   const phone = document.getElementById('loginPhone').value.trim();
   const password = document.getElementById('loginPassword').value;
   const errEl = document.getElementById('loginError');
@@ -771,6 +804,20 @@ document.getElementById('btnConfirmLogin').onclick = async () => {
   localStorage.setItem('reelsync_role', currentRole);
   document.getElementById('loginModal').classList.add('hidden');
   renderAll();
+}
+document.getElementById('btnConfirmLogin').onclick = doLogin;
+['loginPhone', 'loginPassword'].forEach(id => {
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+});
+document.getElementById('btnConfirmRegister').onclick = async () => {
+  const name = document.getElementById('regName').value.trim();
+  const phone = document.getElementById('regPhone').value.trim();
+  const password = document.getElementById('regPassword').value;
+  const msgEl = document.getElementById('regMsg');
+  const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, phone, password }) }).then(x => x.json());
+  msgEl.textContent = r.ok ? r.message : (r.error || '注册失败');
+  msgEl.style.color = r.ok ? '#34d399' : '#f87171';
+  msgEl.classList.remove('hidden');
 };
 document.getElementById('btnLogout').onclick = () => {
   currentRole = ''; localStorage.removeItem('reelsync_role'); renderAll();
@@ -799,6 +846,14 @@ function renderAll() {
     renderTodoFloat();
     return;
   }
+  // 未登录时彻底隐藏主界面大窗口，只显示独立登录框
+  if (!currentRole || !getCurrentUser()) {
+    document.getElementById('topBar').classList.add('hidden');
+    document.getElementById('page-main').classList.add('hidden');
+    document.getElementById('page-manage').classList.add('hidden');
+    return;
+  }
+  document.getElementById('topBar').classList.remove('hidden');
   const admin = isAdmin();
   if (!admin) { selCol = null; selShots.clear(); if (activePage === 'manage') activePage = 'main'; }
   document.getElementById('permBadge').textContent = admin ? '👑 最高权限' : '🔒 受限权限（仅本人上传/返修）';
@@ -817,7 +872,7 @@ document.getElementById('btnOpenConfigFile').onclick = () => {
   if (window.reelDesktop) window.reelDesktop.openConfigFile();
   else showToast('配置文件说明', 'Windows 桌面端点击此按钮可直接用记事本打开 reelsync.config.json');
 };
-document.getElementById('btnCheckUpdate').onclick = async () => {
+async function handleCheckUpdate() {
   const r = await fetch('/api/check-update').then(x => x.json());
   const openUrl = (u) => window.reelDesktop ? window.reelDesktop.openExternalUrl(u) : window.open(u, '_blank');
   if (r.hasUpdate || r.needOpenBrowser) {
@@ -826,7 +881,9 @@ document.getElementById('btnCheckUpdate').onclick = async () => {
   } else {
     showToast(`检测更新 (当前 v${r.currentVersion})`, r.message || '当前已是最新版本！');
   }
-};
+}
+document.getElementById('btnCheckUpdate').onclick = handleCheckUpdate;
+document.getElementById('btnLoginCheckUpdate').onclick = handleCheckUpdate;
 
 fetch('/api/info').then(r => r.json()).then(info => {
   const el = document.getElementById('wsStatus');

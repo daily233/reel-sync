@@ -31,15 +31,32 @@
     </div>
   </header>
 
-  <!-- 手机号 + 密码登录弹窗（主机端与组员端均需登录） -->
-  <div id="loginModal" class="lightbox hidden" style="z-index:100;">
-    <div class="card" style="width:360px;max-width:92vw;display:flex;flex-direction:column;gap:10px;">
-      <div style="font-size:16px;font-weight:700;">🔐 登录 ReelSync 镜联</div>
-      <div style="font-size:11px;color:var(--muted);">请输入管理员分配的手机号与密码（初始主控管理员：13800000001 / 123456）：</div>
-      <input id="loginPhone" type="tel" placeholder="手机号（如 13800000001）" style="width:100%;padding:8px;" />
-      <input id="loginPassword" type="password" placeholder="密码" style="width:100%;padding:8px;" />
-      <div id="loginError" style="font-size:11px;color:#f87171;" class="hidden"></div>
-      <button id="btnConfirmLogin" class="btn-primary" style="padding:8px;">登录</button>
+  <!-- 独立登录 / 注册界面（未登录时隐藏后面大窗口） -->
+  <div id="loginModal" class="lightbox hidden" style="z-index:100;background:var(--bg);">
+    <div class="card" style="width:380px;max-width:92vw;display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:16px;font-weight:700;">🔐 ReelSync 镜联</div>
+        <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;">🔄 检测更新</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <button id="tabLogin" class="btn-primary">登录</button>
+        <button id="tabRegister">注册新账号</button>
+      </div>
+      <div id="loginForm" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="font-size:11px;color:var(--muted);">初始管理员：13800000001 / 123456（登录后可在权限页修改姓名与密码）</div>
+        <input id="loginPhone" type="tel" placeholder="手机号" style="width:100%;padding:8px;" />
+        <input id="loginPassword" type="password" placeholder="密码（按回车登录）" style="width:100%;padding:8px;" />
+        <div id="loginError" style="font-size:11px;color:#f87171;" class="hidden"></div>
+        <button id="btnConfirmLogin" class="btn-primary" style="padding:8px;">登录</button>
+      </div>
+      <div id="registerForm" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="font-size:11px;color:var(--muted);">填写你的真实姓名、手机号与密码，提交后将实时推送给管理员审批：</div>
+        <input id="regName" type="text" placeholder="你的姓名" style="width:100%;padding:8px;" />
+        <input id="regPhone" type="tel" placeholder="手机号" style="width:100%;padding:8px;" />
+        <input id="regPassword" type="password" placeholder="设置登录密码" style="width:100%;padding:8px;" />
+        <div id="regMsg" style="font-size:11px;color:#34d399;" class="hidden"></div>
+        <button id="btnConfirmRegister" class="btn-success" style="padding:8px;">提交注册申请</button>
+      </div>
     </div>
   </div>
 

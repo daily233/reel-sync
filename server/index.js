@@ -73,43 +73,13 @@ function defaultState() {
       video: addDaysBJ(4)
     },
     users: [
-      { id: 'u1', name: '阿明', phone: '13800000001', password: '123456', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } },
-      { id: 'u2', name: '老陈', phone: '13800000002', password: '123456', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } },
-      { id: 'u3', name: '张三', phone: '13800000003', password: '123456', perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } },
-      { id: 'u4', name: '王五', phone: '13800000004', password: '123456', perms: { all: false, imgMake: true, imgReview: false, vidMake: false, vidReview: false, manage: false } },
-      { id: 'u5', name: '李四', phone: '13800000005', password: '123456', perms: { all: false, imgMake: false, imgReview: false, vidMake: true, vidReview: false, manage: false } },
-      { id: 'u6', name: '赵六', phone: '13800000006', password: '123456', perms: { all: false, imgMake: false, imgReview: false, vidMake: true, vidReview: false, manage: false } }
+      { id: 'u_admin', name: '管理员', phone: '13800000001', password: '123456', status: 'approved', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } }
     ],
     reviewers: {
-      imgReviewer: '阿明',
-      vidReviewer: '老陈'
+      imgReviewer: '管理员',
+      vidReviewer: '管理员'
     },
-    shots: [
-      {
-        id: 'SC01_001',
-        note: '注意角色左手道具穿模',
-        hasVfx: false,
-        imgAssignee: '张三',
-        vfxAssignee: '李四',
-        vidAssignee: '李四',
-        ly: { folder: 'SC01_001', frames: [], totalFrames: 48, markedFrames: [12], animFixState: 'none', animFixNote: '' },
-        deferredIssues: [],
-        vfx: createEmptyVfx(),
-        stages: createEmptyStages()
-      },
-      {
-        id: 'SC01_002',
-        note: '含火焰粒子特效',
-        hasVfx: true,
-        imgAssignee: '王五',
-        vfxAssignee: '李四',
-        vidAssignee: '赵六',
-        ly: { folder: 'SC01_002', frames: [], totalFrames: 48, markedFrames: [8], animFixState: 'none', animFixNote: '' },
-        deferredIssues: [],
-        vfx: createEmptyVfx(),
-        stages: createEmptyStages()
-      }
-    ]
+    shots: []
   };
 }
 
@@ -295,7 +265,28 @@ app.post('/api/login', (req, res) => {
   const { phone, password } = req.body || {};
   const user = (db.users || []).find(u => u.phone === String(phone || '').trim() && u.password === String(password || ''));
   if (!user) return res.status(401).json({ ok: false, error: '手机号或密码错误' });
+  if (user.status === 'pending') return res.status(403).json({ ok: false, error: '账号正在等待管理员审批，请稍后再试' });
   res.json({ ok: true, user: { id: user.id, name: user.name, phone: user.phone, perms: user.perms } });
+});
+
+// 新成员注册（提交后推送给管理员审批）
+app.post('/api/register', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const phone = String(req.body?.phone || '').trim();
+  const password = String(req.body?.password || '').trim();
+  if (!name || !phone || !password) return res.status(400).json({ ok: false, error: '请填写完整的姓名、手机号和密码' });
+  if ((db.users || []).some(u => u.phone === phone)) return res.status(400).json({ ok: false, error: '该手机号已注册' });
+  const newUser = {
+    id: 'u_' + Date.now(),
+    name, phone, password,
+    status: 'pending',
+    perms: { all: false, imgMake: false, imgReview: false, vidMake: false, vidReview: false, manage: false }
+  };
+  db.users.push(newUser);
+  saveDB();
+  broadcast('state:sync', db);
+  broadcast('notify', { title: '新成员注册申请', body: `${name}（${phone}）申请加入，请到「目录与权限」审批并分配权限` });
+  res.json({ ok: true, message: '注册申请已提交，已实时推送给管理员审批！' });
 });
 
 // 检测 GitHub Releases 最新版本（支持私密仓库 Token 与 pre-release，无 Token 时直接提供跳转链接）
