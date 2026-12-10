@@ -23,6 +23,7 @@
     </div>
     <div class="nav-actions">
       <span id="currentUserLabel" class="badge b-blue">👤 未登录</span>
+      <button id="btnLogout" style="font-size:11px;padding:3px 7px;">退出</button>
       <button id="btnToggleTodoWin" class="btn-warn">📌 待办浮窗 <span id="todoFloatBadge" class="badge b-red">0</span></button>
       <button id="btnCheckUpdate">🔄 检测更新</button>
       <button id="btnViewMain" class="btn-primary">📋 镜头主页</button>
@@ -30,13 +31,15 @@
     </div>
   </header>
 
-  <!-- 首次启动登录绑定身份弹窗（绑定后锁定，不可随意切换他人身份） -->
+  <!-- 手机号 + 密码登录弹窗（主机端与组员端均需登录） -->
   <div id="loginModal" class="lightbox hidden" style="z-index:100;">
-    <div class="card" style="width:360px;max-width:92vw;display:flex;flex-direction:column;gap:12px;">
-      <div style="font-size:16px;font-weight:700;">👤 登录 ReelSync 镜联</div>
-      <div style="font-size:12px;color:var(--muted);">请选择你的账号绑定本机（绑定后不可随意切换他人身份）：</div>
-      <select id="loginRoleSelect" style="width:100%;padding:8px;"></select>
-      <button id="btnConfirmLogin" class="btn-primary" style="padding:8px;">确认绑定并进入</button>
+    <div class="card" style="width:360px;max-width:92vw;display:flex;flex-direction:column;gap:10px;">
+      <div style="font-size:16px;font-weight:700;">🔐 登录 ReelSync 镜联</div>
+      <div style="font-size:11px;color:var(--muted);">请输入管理员分配的手机号与密码（初始主控管理员：13800000001 / 123456）：</div>
+      <input id="loginPhone" type="tel" placeholder="手机号（如 13800000001）" style="width:100%;padding:8px;" />
+      <input id="loginPassword" type="password" placeholder="密码" style="width:100%;padding:8px;" />
+      <div id="loginError" style="font-size:11px;color:#f87171;" class="hidden"></div>
+      <button id="btnConfirmLogin" class="btn-primary" style="padding:8px;">登录</button>
     </div>
   </div>
 
@@ -119,17 +122,32 @@
     </div>
 
     <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（仅最高权限）</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <input id="newMemberName" type="text" placeholder="输入成员姓名" style="width:180px;" />
-        <select id="newMemberRole">
-          <option value="img">🖼 图片制作人（受限）</option>
-          <option value="vid">🎬 视频/特效制作人（受限）</option>
-          <option value="admin">👑 审核人（最高权限）</option>
-        </select>
+      <div style="font-weight:700;font-size:14px;border-bottom:1px solid var(--border);padding-bottom:8px;">👥 人员与权限管理（按人名勾选各项权限，支持「总权限」全选）</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <input id="newMemberName" type="text" placeholder="姓名（如：小陈）" style="width:130px;" />
+        <input id="newMemberPhone" type="tel" placeholder="手机号（登录账号）" style="width:160px;" />
+        <input id="newMemberPwd" type="text" value="123456" placeholder="初始密码" style="width:110px;" />
         <button id="btnAddMember" class="btn-primary">+ 添加成员</button>
       </div>
-      <div id="memberListWrap" class="grid-3"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>姓名</th>
+              <th>手机号（登录账号）</th>
+              <th>密码</th>
+              <th style="text-align:center;color:#fbbf24;">👑 总权限</th>
+              <th style="text-align:center;color:#60a5fa;">🖼 图片制作</th>
+              <th style="text-align:center;color:#60a5fa;">🖼 图片审核</th>
+              <th style="text-align:center;color:#c084fc;">🎬 视频/特效制作</th>
+              <th style="text-align:center;color:#c084fc;">🎬 视频/特效审核</th>
+              <th style="text-align:center;">⚙ 管理/删改</th>
+              <th style="text-align:center;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="memberListWrap"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 

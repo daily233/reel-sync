@@ -221,9 +221,9 @@ app.post('/api/ly/sync', (req, res) => {
     if (!shot) {
       shot = {
         id: d.name, note: '', hasVfx: false,
-        imgAssignee: db.members.imgMakers[0] || '张三',
-        vfxAssignee: db.members.vidMakers[0] || '李四',
-        vidAssignee: db.members.vidMakers[0] || '李四',
+        imgAssignee: (db.users.find(u=>u.perms.imgMake)?.name) || '张三',
+        vfxAssignee: (db.users.find(u=>u.perms.vidMake)?.name) || '李四',
+        vidAssignee: (db.users.find(u=>u.perms.vidMake)?.name) || '李四',
         ly: { folder: path.join(ep, d.name), frames, totalFrames: frames.length || 1, markedFrames: [], animFixState: 'none', animFixNote: '' },
         deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
       };
@@ -281,7 +281,15 @@ app.get('/api/media', (req, res) => {
   res.sendFile(path.resolve(p));
 });
 
-// 检测 GitHub Releases 最新版本
+// 手机号 + 密码登录校验
+app.post('/api/login', (req, res) => {
+  const { phone, password } = req.body || {};
+  const user = (db.users || []).find(u => u.phone === String(phone || '').trim() && u.password === String(password || ''));
+  if (!user) return res.status(401).json({ ok: false, error: '手机号或密码错误' });
+  res.json({ ok: true, user: { id: user.id, name: user.name, phone: user.phone, perms: user.perms } });
+});
+
+// 检测 GitHub Releases 最新版本（支持私密仓库 Token 与 pre-release，无 Token 时直接提供跳转链接）
 app.get('/api/check-update', async (_req, res) => {
   const pkg = require(path.join(__dirname, '..', 'package.json'));
   const currentVersion = pkg.version;
@@ -297,16 +305,20 @@ app.get('/api/check-update', async (_req, res) => {
   try {
     const headers = { 'User-Agent': 'ReelSync-App', Accept: 'application/vnd.github+json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    const resp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, { headers });
     if (!resp.ok) {
-      return res.json({ ok: true, currentVersion, hasUpdate: false, releasesUrl, message: '私密仓库检测更新需在 reelsync.config.json 填入 githubToken，或点击直接打开 Releases 页面查看。' });
+      return res.json({
+        ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl,
+        message: `仓库为私密仓库（HTTP ${resp.status}），正在为你打开 GitHub Releases 页面直接查看/下载最新版本。`
+      });
     }
-    const data = await resp.json();
-    const latestTag = (data.tag_name || '').replace(/^v/i, '');
+    const list = await resp.json();
+    const latest = Array.isArray(list) ? list[0] : null;
+    const latestTag = (latest?.tag_name || '').replace(/^v/i, '');
     const hasUpdate = Boolean(latestTag && latestTag !== currentVersion);
-    res.json({ ok: true, currentVersion, latestVersion: latestTag || currentVersion, hasUpdate, releasesUrl: data.html_url || releasesUrl });
+    res.json({ ok: true, currentVersion, latestVersion: latestTag || currentVersion, hasUpdate, releasesUrl: latest?.html_url || releasesUrl });
   } catch (e) {
-    res.json({ ok: true, currentVersion, hasUpdate: false, releasesUrl, message: `网络检测失败（内网离线环境），当前版本 v${currentVersion}` });
+    res.json({ ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl, message: `无法直连 GitHub API，正在打开 Releases 页面（当前 v${currentVersion}）` });
   }
 });
 
