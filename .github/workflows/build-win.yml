@@ -36,14 +36,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path release_out
           Copy-Item dist/*.exe release_out/
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ReelSync-v${{ steps.pkg.outputs.version }}-Windows
-          path: |
-            release_out/*.exe
-          if-no-files-found: error
-
       - name: Publish Release to private repo (daily233/reel-sync)
         uses: softprops/action-gh-release@v2
         with:
