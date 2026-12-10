@@ -198,21 +198,76 @@ function renderDeadlines() {
   });
 }
 
+function getActiveEpisode() {
+  const eps = (db && Array.isArray(db.config?.episodes) && db.config.episodes.length) ? db.config.episodes : ['EP401'];
+  if (!activeEpisode || !eps.includes(activeEpisode)) {
+    activeEpisode = (db?.config?.episode && eps.includes(db.config.episode)) ? db.config.episode : eps[0];
+  }
+  return activeEpisode;
+}
+function getEpShots() {
+  const ep = getActiveEpisode();
+  const defEp = db?.config?.episode || 'EP401';
+  return (db?.shots || []).filter(s => (s.episode || defEp) === ep);
+}
+function renderEpisodeSidebar() {
+  const eps = (db && Array.isArray(db.config?.episodes) && db.config.episodes.length) ? db.config.episodes : ['EP401'];
+  const cur = getActiveEpisode();
+  const defEp = db?.config?.episode || 'EP401';
+  const admin = isAdmin();
+  const cntEl = document.getElementById('epCountBadge');
+  if (cntEl) cntEl.textContent = `${eps.length} 集`;
+  const titleEl = document.getElementById('currentEpTitle');
+  if (titleEl) titleEl.textContent = cur;
+  const addWrap = document.getElementById('epAddWrap');
+  if (addWrap) addWrap.classList.toggle('hidden', !admin);
+  const listEl = document.getElementById('epSidebarList');
+  if (!listEl) return;
+  listEl.innerHTML = eps.map(ep => {
+    const cnt = (db.shots || []).filter(s => (s.episode || defEp) === ep).length;
+    return `<div class="ep-item ${ep === cur ? 'active' : ''}" onclick="switchEpisode('${ep}')">
+      <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ep}</span>
+      <span style="display:flex;align-items:center;gap:4px;">
+        <span class="badge b-muted" style="padding:1px 5px;font-size:10px;">${cnt}</span>
+        ${admin && eps.length > 1 ? `<span onclick="event.stopPropagation();deleteEpisode('${ep}')" title="删除该集" style="color:#f87171;font-size:11px;padding:0 2px;">✕</span>` : ''}
+      </span>
+    </div>`;
+  }).join('');
+}
+window.switchEpisode = (ep) => {
+  activeEpisode = ep;
+  localStorage.setItem('reelsync_episode', ep);
+  selCol = null; selShots.clear();
+  renderAll();
+};
+window.deleteEpisode = (ep) => {
+  if (!isAdmin()) return;
+  if (!db.config.episodes || db.config.episodes.length <= 1) return showToast('无法删除', '至少保留 1 集');
+  if (!confirm(`确定删除集数【${ep}】及其下所有镜头吗？`)) return;
+  const defEp = db.config.episode || 'EP401';
+  db.config.episodes = db.config.episodes.filter(x => x !== ep);
+  db.shots = db.shots.filter(s => (s.episode || defEp) !== ep);
+  if (db.config.episode === ep) db.config.episode = db.config.episodes[0];
+  if (activeEpisode === ep) { activeEpisode = db.config.episodes[0]; localStorage.setItem('reelsync_episode', activeEpisode); }
+  pushState({ title: '已删除集数', body: `已删除 ${ep}` });
+};
+
 function renderFilterCounts() {
-  const total = db.shots.length;
-  const lyFix = db.shots.filter(s => s.ly.animFixState !== 'none').length;
-  const vfxYes = db.shots.filter(s => s.hasVfx).length;
+  const epShots = getEpShots();
+  const total = epShots.length;
+  const lyFix = epShots.filter(s => s.ly.animFixState !== 'none').length;
+  const vfxYes = epShots.filter(s => s.hasVfx).length;
   const setOpts = (id, list) => {
     const sel = document.getElementById(id), cur = sel.value;
     sel.innerHTML = list.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('');
   };
   setOpts('colFilterLy', [['', `全部 (${total})`], ['fix', `需返修/待确认 (${lyFix})`]]);
   setOpts('colFilterVfx', [['', `全部 (${total})`], ['yes', `仅特效 (${vfxYes})`], ['no', `非特效 (${total - vfxYes})`]]);
-  setOpts('colFilterImgMaker', [['', `全部 (${total})`], ...getImgMakers().map(u => [u, `${u} (${db.shots.filter(s => s.imgAssignee === u).length})`])]);
-  setOpts('colFilterVidMaker', [['', `全部 (${total})`], ...getVidMakers().map(u => [u, `${u} (${db.shots.filter(s => s.vidAssignee === u || (s.hasVfx && s.vfxAssignee === u)).length})`])]);
+  setOpts('colFilterImgMaker', [['', `全部 (${total})`], ...getImgMakers().map(u => [u, `${u} (${epShots.filter(s => s.imgAssignee === u).length})`])]);
+  setOpts('colFilterVidMaker', [['', `全部 (${total})`], ...getVidMakers().map(u => [u, `${u} (${epShots.filter(s => s.vidAssignee === u || (s.hasVfx && s.vfxAssignee === u)).length})`])]);
 
   let iH = 0, iN = 0, iU = 0, iR = 0, vH = 0, vN = 0, vU = 0;
-  db.shots.forEach(s => {
+  epShots.forEach(s => {
     const ak = getActiveStageKey(s);
     if (ak !== 'done') {
       const ic = s.stages[ak].image, vc = s.stages[ak].video;
@@ -233,7 +288,7 @@ function renderMasterTable() {
   const admin = isAdmin();
   const optHtml = (arr, sel) => arr.map(u => `<option value="${u}" ${u === sel ? 'selected' : ''}>${u}</option>`).join('');
 
-  const list = db.shots.filter(shot => {
+  const list = getEpShots().filter(shot => {
     const ak = getActiveStageKey(shot);
     if (filters.ly === 'fix' && shot.ly.animFixState === 'none') return false;
     if (filters.vfx === 'yes' && !shot.hasVfx) return false;
@@ -634,16 +689,17 @@ function applyPaste(values) {
   if (selCol === 'id' && selShots.has('__NEW__')) {
     values.forEach(raw => {
       const id = raw.split(/\t|,/)[0].trim();
-      if (id && !db.shots.some(s => s.id === id)) db.shots.push({ id, note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || '张三', vfxAssignee: getVidMakers()[0] || '李四', vidAssignee: getVidMakers()[0] || '李四', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      if (id && !getEpShots().some(s => s.id === id)) db.shots.push({ id, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || currentRole || '', vfxAssignee: getVidMakers()[0] || currentRole || '', vidAssignee: getVidMakers()[0] || currentRole || '', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
   if (values.length > 1 && selShots.size === 1) {
-    const startIdx = db.shots.findIndex(s => s.id === Array.from(selShots)[0]);
+    const epShots = getEpShots();
+    const startIdx = epShots.findIndex(s => s.id === Array.from(selShots)[0]);
     if (startIdx < 0) return;
     values.forEach((raw, off) => {
-      if (startIdx + off < db.shots.length) setVal(db.shots[startIdx + off], raw);
-      else if (selCol === 'id' && !db.shots.some(s => s.id === raw)) db.shots.push({ id: raw, note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || '张三', vfxAssignee: getVidMakers()[0] || '李四', vidAssignee: getVidMakers()[0] || '李四', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      if (startIdx + off < epShots.length) setVal(epShots[startIdx + off], raw);
+      else if (selCol === 'id' && !epShots.some(s => s.id === raw)) db.shots.push({ id: raw, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: getImgMakers()[0] || currentRole || '', vfxAssignee: getVidMakers()[0] || currentRole || '', vidAssignee: getVidMakers()[0] || currentRole || '', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
@@ -931,8 +987,9 @@ function renderAll() {
   if (regBadge) { regBadge.textContent = pendingCnt; regBadge.classList.toggle('hidden', pendingCnt === 0); }
   document.getElementById('page-main').classList.toggle('hidden', activePage !== 'main');
   document.getElementById('page-manage').classList.toggle('hidden', activePage !== 'manage');
-  document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${db.config.episode}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
+  document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${getActiveEpisode()}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
   try {
+    renderEpisodeSidebar();
     renderDeadlines();
     renderMasterTable();
     renderTodoFloat();
@@ -942,6 +999,26 @@ function renderAll() {
     console.error('renderAll error:', err);
   }
 }
+
+function addNewEpisode() {
+  if (!isAdmin()) return;
+  const inp = document.getElementById('newEpName');
+  const ep = (inp?.value || '').trim();
+  if (!ep) return showToast('请输入集数', '例如 EP402');
+  if (!Array.isArray(db.config.episodes)) db.config.episodes = [];
+  if (db.config.episodes.includes(ep)) {
+    switchEpisode(ep);
+    inp.value = '';
+    return showToast('集数已存在', `已切换到 ${ep}`);
+  }
+  db.config.episodes.push(ep);
+  activeEpisode = ep;
+  localStorage.setItem('reelsync_episode', ep);
+  inp.value = '';
+  pushState({ title: '已新建集数', body: `新增集数 ${ep}，已切换至该集` });
+}
+document.getElementById('btnAddEp')?.addEventListener('click', addNewEpisode);
+document.getElementById('newEpName')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') addNewEpisode(); });
 
 document.getElementById('btnOpenConfigFile').onclick = () => {
   if (window.reelDesktop) window.reelDesktop.openConfigFile();
