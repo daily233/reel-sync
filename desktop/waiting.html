@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>ReelSync - 等待主控服务端</title>
+  <style>
+    body { margin:0; font-family:"Segoe UI","Microsoft YaHei",sans-serif; background:#0f1218; color:#e6edf5; display:flex; align-items:center; justify-content:center; height:100vh; }
+    .box { background:#171c24; border:1px solid #2a3342; border-radius:12px; padding:28px 32px; max-width:440px; width:90%; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.45); }
+    h2 { margin:0 0 8px; font-size:18px; }
+    p { margin:0 0 18px; font-size:13px; color:#8b98ab; line-height:1.6; }
+    .btns { display:flex; flex-direction:column; gap:10px; }
+    button { padding:9px 14px; border-radius:7px; border:1px solid #2a3342; background:#1e2530; color:#e6edf5; font-size:13px; cursor:pointer; font-weight:600; }
+    button:hover { border-color:#3b82f6; }
+    .primary { background:#3b82f6; border-color:#3b82f6; color:#fff; }
+    .warn { background:rgba(245,158,11,0.15); border-color:rgba(245,158,11,0.45); color:#fbbf24; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>⏳ 正在等待主控服务端上线…</h2>
+    <p>当前为<b>组员模式（client）</b>，未在局域网搜到主控服务端。<br/>为防止数据分裂，组员端不会私自启动主控；主控开机后将自动连接。</p>
+    <div class="btns">
+      <button class="primary" onclick="window.reelDesktop.retryDiscover()">🔄 重新搜索局域网主控</button>
+      <button onclick="window.reelDesktop.openConfigFile()">📄 打开配置文件（手动填 serverUrl）</button>
+      <button class="warn" onclick="window.reelDesktop.promoteToHost()">👑 这台电脑是主控：设为 Host 并启动服务端</button>
+    </div>
+  </div>
+</body>
+</html>

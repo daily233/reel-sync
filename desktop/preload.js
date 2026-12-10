@@ -5,5 +5,7 @@ contextBridge.exposeInMainWorld('reelDesktop', {
   openTodoWindow: () => ipcRenderer.send('open-todo-window'),
   openConfigFile: () => ipcRenderer.send('open-config-file'),
   openExternalUrl: (url) => ipcRenderer.send('open-external-url', url),
+  retryDiscover: () => ipcRenderer.send('retry-discover'),
+  promoteToHost: () => ipcRenderer.send('promote-to-host'),
   startFileDrag: (filePath) => ipcRenderer.send('start-file-drag', filePath)
 });

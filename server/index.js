@@ -310,6 +310,12 @@ app.get('/api/check-update', async (_req, res) => {
   }
 });
 
+const dgram = require('dgram');
+
+app.get('/api/info', (_req, res) => {
+  res.json({ lanUrl: `http://${getLanIp()}:${PORT}`, port: PORT });
+});
+
 function getLanIp() {
   const nets = os.networkInterfaces();
   for (const list of Object.values(nets)) {
@@ -321,9 +327,24 @@ function getLanIp() {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
+  const lanUrl = `http://${getLanIp()}:${PORT}`;
   console.log(`\n========================================`);
   console.log(`  ReelSync (镜联) 局域网服务端已启动！`);
   console.log(`  本机访问: http://127.0.0.1:${PORT}`);
-  console.log(`  局域网地址: http://${getLanIp()}:${PORT}`);
+  console.log(`  局域网地址: ${lanUrl}`);
   console.log(`========================================\n`);
+
+  // UDP 局域网广播（每 2 秒广播一次主控地址，供组员零配置自动发现）
+  try {
+    const udp = dgram.createSocket('udp4');
+    udp.bind(() => {
+      udp.setBroadcast(true);
+      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: lanUrl }));
+      setInterval(() => {
+        udp.send(msg, 0, msg.length, 41234, '255.255.255.255', () => {});
+      }, 2000);
+    });
+  } catch (e) {
+    console.warn('UDP broadcast unavailable:', e.message);
+  }
 });

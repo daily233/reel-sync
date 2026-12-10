@@ -795,4 +795,14 @@ document.getElementById('btnCheckUpdate').onclick = async () => {
   }
 };
 
+fetch('/api/info').then(r => r.json()).then(info => {
+  const el = document.getElementById('wsStatus');
+  if (el && info.lanUrl) {
+    el.textContent = `● 主控地址 ${info.lanUrl}`;
+    el.title = '点击复制局域网主控地址';
+    el.style.cursor = 'pointer';
+    el.onclick = () => { navigator.clipboard?.writeText(info.lanUrl); showToast('已复制主控地址', info.lanUrl); };
+  }
+}).catch(() => {});
+
 connectWS();
