@@ -1240,6 +1240,36 @@ async function handleCheckUpdate() {
 document.getElementById('btnCheckUpdate').onclick = handleCheckUpdate;
 document.getElementById('btnLoginCheckUpdate').onclick = handleCheckUpdate;
 
+const _srvInp = document.getElementById('loginServerUrl');
+if (_srvInp) {
+  const savedSrv = localStorage.getItem('reelsync_server_url');
+  if (!IS_OFFLINE && location.origin.startsWith('http') && !location.hostname.startsWith('127.')) {
+    _srvInp.value = location.origin;
+  } else if (savedSrv) {
+    _srvInp.value = savedSrv;
+  }
+}
+async function doConnectServer() {
+  const inp = document.getElementById('loginServerUrl');
+  const errEl = document.getElementById('loginError');
+  const url = (inp?.value || '').trim();
+  if (!url) return;
+  localStorage.setItem('reelsync_server_url', url);
+  if (window.reelDesktop?.connectToServer) {
+    if (errEl) { errEl.textContent = '正在连接主机...'; errEl.style.color = '#60a5fa'; errEl.classList.remove('hidden'); }
+    const res = await window.reelDesktop.connectToServer(url);
+    if (!res.ok && errEl) {
+      errEl.textContent = res.error || '连接失败';
+      errEl.style.color = '#f87171';
+      errEl.classList.remove('hidden');
+    }
+  } else {
+    location.href = /^https?:\/\//i.test(url) ? url : `http://${url}`;
+  }
+}
+document.getElementById('btnConnectServer')?.addEventListener('click', doConnectServer);
+document.getElementById('loginServerUrl')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doConnectServer(); });
+
 if (IS_OFFLINE) {
   const st = document.getElementById('loginHostStatus');
   if (st) {

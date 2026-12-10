@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('reelDesktop', {
   saveLocalBackup: (payload) => ipcRenderer.invoke('save-local-backup', payload),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   authStartHost: (phone, password) => ipcRenderer.invoke('auth-start-host', { phone, password }),
-  syncAdminsCache: (admins) => ipcRenderer.send('sync-admins-cache', admins)
+  syncAdminsCache: (admins) => ipcRenderer.send('sync-admins-cache', admins),
+  connectToServer: (url) => ipcRenderer.invoke('connect-to-server', url)
 });

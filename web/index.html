@@ -41,6 +41,11 @@
           <button id="btnLoginCheckUpdate" style="font-size:11px;padding:3px 8px;">🔄 检测更新</button>
         </div>
       </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span style="font-size:11px;color:var(--muted);white-space:nowrap;">主机地址</span>
+        <input id="loginServerUrl" type="text" value="http://192.168.20.143:3456" placeholder="http://192.168.20.143:3456" class="mono" style="flex:1;padding:5px 7px;font-size:11px;" />
+        <button id="btnConnectServer" style="font-size:11px;padding:5px 8px;white-space:nowrap;">连接</button>
+      </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
         <button id="tabLogin" class="btn-primary">登录</button>
         <button id="tabRegister">注册新账号</button>

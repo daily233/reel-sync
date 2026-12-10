@@ -12,7 +12,7 @@ const BUILTIN_MODE = PKG.reelSyncMode || 'client'; // 由主机端/组员端打�
 function loadOrCreateConfig() {
   const defaultCfg = {
     mode: BUILTIN_MODE,
-    serverUrl: '',            // 留空时组员端自动通过局域网 UDP 发现主机端
+    serverUrl: 'http://192.168.20.143:3456',
     port: 3456,
     autoCheckUpdate: true,
     githubRepo: 'daily233/reel-sync-releases',
@@ -102,6 +102,16 @@ function createTodoWindow() {
   todoWin.on('closed', () => { todoWin = null; });
 }
 
+async function isServerAlive(url) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1800);
+    const r = await fetch(`${url.replace(/\/+$/, '')}/api/info`, { signal: ctrl.signal });
+    clearTimeout(t);
+    return r.ok;
+  } catch { return false; }
+}
+
 async function startClientFlow() {
   const win = ensureMainWin();
   if (process.env.REELSYNC_SERVER) {
@@ -110,11 +120,14 @@ async function startClientFlow() {
     return;
   }
   if (activeCfg.serverUrl && activeCfg.serverUrl.startsWith('http')) {
-    serverUrl = activeCfg.serverUrl.trim();
-    win.loadURL(serverUrl);
-    return;
+    const candidate = activeCfg.serverUrl.trim().replace(/\/+$/, '');
+    if (await isServerAlive(candidate)) {
+      serverUrl = candidate;
+      win.loadURL(serverUrl);
+      return;
+    }
   }
-  const found = await discoverLanHost(2500);
+  const found = await discoverLanHost(2000);
   if (found) {
     serverUrl = found;
     win.loadURL(serverUrl);
@@ -249,6 +262,19 @@ ipcMain.handle('auth-start-host', async (_e, { phone, password }) => {
   }
   await startHostFlow();
   return { ok: true };
+});
+ipcMain.handle('connect-to-server', async (_e, rawUrl) => {
+  let u = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!u) return { ok: false, error: '请输入主机地址' };
+  if (!/^https?:\/\//i.test(u)) u = `http://${u}`;
+  if (!/:\d+$/.test(u)) u = `${u}:3456`;
+  const alive = await isServerAlive(u);
+  if (!alive) return { ok: false, error: `无法连接到 ${u}，请确认该主机已启动` };
+  activeCfg.serverUrl = u;
+  try { fs.writeFileSync(activeCfgPath, JSON.stringify(activeCfg, null, 2), 'utf8'); } catch {}
+  serverUrl = u;
+  ensureMainWin().loadURL(serverUrl);
+  return { ok: true, url: u };
 });
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (filePath && fs.existsSync(filePath)) {
