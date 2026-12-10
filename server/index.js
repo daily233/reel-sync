@@ -312,8 +312,8 @@ app.get('/api/check-update', async (_req, res) => {
     const resp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, { headers });
     if (!resp.ok) {
       return res.json({
-        ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl,
-        message: `检测更新失败（HTTP ${resp.status}），正在为你打开 Releases 页面。`
+        ok: false, error: true, currentVersion, hasUpdate: false,
+        message: `检测更新失败（HTTP ${resp.status}），请稍后重试`
       });
     }
     const list = await resp.json();
@@ -333,11 +333,10 @@ app.get('/api/check-update', async (_req, res) => {
       hasUpdate,
       mode,
       assetName: matched?.name || '',
-      downloadUrl: matched?.browser_download_url || '',
-      releasesUrl: latest?.html_url || releasesUrl
+      downloadUrl: matched?.browser_download_url || ''
     });
   } catch (e) {
-    res.json({ ok: true, currentVersion, hasUpdate: false, needOpenBrowser: true, releasesUrl, message: `无法直连 GitHub API，正在打开 Releases 页面（当前 v${currentVersion}）` });
+    res.json({ ok: false, error: true, currentVersion, hasUpdate: false, message: `网络连接失败，无法检测更新（当前 v${currentVersion}）` });
   }
 });
 

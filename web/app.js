@@ -930,8 +930,12 @@ document.getElementById('btnOpenConfigFile').onclick = () => {
 let _updating = false;
 async function handleCheckUpdate() {
   if (_updating) return showToast('正在更新', '安装包下载中，请稍候...');
-  const r = await fetch('/api/check-update').then(x => x.json());
-  const openUrl = (u) => window.reelDesktop ? window.reelDesktop.openExternalUrl(u) : window.open(u, '_blank');
+  let r;
+  try {
+    r = await fetch('/api/check-update').then(x => x.json());
+  } catch {
+    return showToast('检测更新失败', '网络连接失败，请稍后重试');
+  }
   if (r.hasUpdate && r.downloadUrl && window.reelDesktop?.downloadAndInstallUpdate) {
     _updating = true;
     showToast(`发现新版本 v${r.latestVersion}`, `正在软件内自动下载 ${r.assetName || '最新版安装包'}，下载完成后将自动启动安装...`);
@@ -949,14 +953,14 @@ async function handleCheckUpdate() {
     if (btn1) btn1.textContent = '🔄 检测更新';
     if (btn2) btn2.textContent = '🔄 检测更新';
     if (!res.ok) {
-      showToast('自动下载失败', `${res.error || '网络异常'}，已为你打开 Releases 页面手动下载`);
-      openUrl(r.releasesUrl);
+      showToast('自动更新失败', res.error || '网络连接失败，请稍后重试');
     }
     return;
   }
-  if (r.hasUpdate || r.needOpenBrowser) {
-    showToast(r.hasUpdate ? `发现新版本 v${r.latestVersion}` : `检测更新 (当前 v${r.currentVersion})`, r.message || '正在打开 GitHub Releases 页面下载最新版...');
-    openUrl(r.releasesUrl);
+  if (r.error || r.needOpenBrowser) {
+    showToast(`检测更新失败 (当前 v${r.currentVersion || ''})`, r.message || '网络连接失败，请稍后重试');
+  } else if (r.hasUpdate) {
+    showToast(`发现新版本 v${r.latestVersion}`, '未找到匹配的安装包，请稍后重试');
   } else {
     showToast(`检测更新 (当前 v${r.currentVersion})`, r.message || '当前已是最新版本！');
   }
