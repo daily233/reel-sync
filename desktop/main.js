@@ -133,6 +133,16 @@ function startHostFlow() {
 }
 
 ipcMain.on('open-todo-window', () => createTodoWindow());
+ipcMain.on('close-todo-window', () => { if (todoWin && !todoWin.isDestroyed()) todoWin.close(); });
+ipcMain.on('minimize-todo-window', () => { if (todoWin && !todoWin.isDestroyed()) todoWin.minimize(); });
+ipcMain.on('focus-main-shot', (_e, payload) => {
+  if (mainWin && !mainWin.isDestroyed()) {
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    mainWin.focus();
+    mainWin.webContents.send('focus-shot', payload);
+  }
+});
 ipcMain.on('open-config-file', () => { if (activeCfgPath) shell.openPath(activeCfgPath); });
 ipcMain.on('open-external-url', (_e, url) => { if (url) shell.openExternal(url); });
 ipcMain.handle('download-and-install-update', async (_e, { downloadUrl, assetName }) => {

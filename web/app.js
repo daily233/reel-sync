@@ -764,14 +764,45 @@ function renderTodoFloat() {
   });
   document.getElementById('todoFloatBadge').textContent = items.length;
   document.getElementById('todoFloatRole').textContent = `(${currentRole})`;
-  document.getElementById('todoFloatBody').innerHTML = items.length === 0 ? `<div style="text-align:center;color:var(--muted);padding:16px;">🎉 暂无待办</div>` : items.map(it => `<div class="sub-card" onclick="${it.type === 'ly' ? `openLyDrawer('${it.shotId}')` : `openTaskDrawer('${it.shotId}','${it.sk}','${it.tk}')`}"><div style="display:flex;justify-content:space-between;font-weight:600;"><span class="mono">${it.shotId}</span><span>${it.label}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${it.sub}</div></div>`).join('');
+  document.getElementById('todoFloatBody').innerHTML = items.length === 0 ? `<div style="text-align:center;color:var(--muted);padding:16px;">🎉 暂无待办</div>` : items.map(it => `<div class="sub-card" onclick="handleTodoClick('${it.shotId}','${it.type || 'task'}','${it.sk || ''}','${it.tk || ''}')"><div style="display:flex;justify-content:space-between;font-weight:600;"><span class="mono">${it.shotId}</span><span>${it.label}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${it.sub}</div></div>`).join('');
+}
+
+window.closeTodoWin = () => {
+  if (IS_TODO_ONLY) {
+    if (window.reelDesktop?.closeTodoWindow) window.reelDesktop.closeTodoWindow();
+    else window.close();
+  } else {
+    document.getElementById('todoFloatingWin').classList.add('hidden');
+  }
+};
+window.handleTodoClick = (shotId, type, sk, tk) => {
+  if (IS_TODO_ONLY && window.reelDesktop?.focusMainShot) {
+    window.reelDesktop.focusMainShot({ shotId, type, sk, tk });
+    return;
+  }
+  const shot = (db?.shots || []).find(s => s.id === shotId);
+  if (shot) {
+    const ep = shot.episode || db?.config?.episode || 'EP401';
+    activeEpisode = ep;
+    localStorage.setItem('reelsync_episode', ep);
+  }
+  activePage = 'main';
+  renderAll();
+  if (type === 'ly') openLyDrawer(shotId);
+  else openTaskDrawer(shotId, sk, tk);
+};
+if (!IS_TODO_ONLY && window.reelDesktop?.onFocusShot) {
+  window.reelDesktop.onFocusShot(({ shotId, type, sk, tk }) => handleTodoClick(shotId, type, sk, tk));
 }
 
 document.getElementById('btnToggleTodoWin').onclick = () => {
   if (window.reelDesktop) window.reelDesktop.openTodoWindow();
   else document.getElementById('todoFloatingWin').classList.toggle('hidden');
 };
-document.getElementById('btnMinTodoWin').onclick = () => document.getElementById('todoFloatBody').classList.toggle('hidden');
+document.getElementById('btnMinTodoWin').onclick = () => {
+  if (IS_TODO_ONLY && window.reelDesktop?.minimizeTodoWindow) window.reelDesktop.minimizeTodoWindow();
+  else document.getElementById('todoFloatBody').classList.toggle('hidden');
+};
 
 function renderManage() {
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
