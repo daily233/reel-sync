@@ -42,6 +42,18 @@ let writeQueue = null;
 let deferredState = null;
 let ws = null;
 let reconnectTimer = null;
+let lanUrl = '';
+
+function scheduleReconnect() {
+  reconnectTimer = setTimeout(() => {
+    if (!IS_TODO_ONLY) {
+      // Keep retrying this origin while the Electron main process checks for a moved host.
+      window.reelDesktop?.rediscoverHost?.().catch(() => {});
+    }
+    if (IS_OFFLINE) scheduleReconnect();
+    else connectWS();
+  }, 2000);
+}
 
 async function fetchJSON(url, options) {
   const response = await fetch(url, options);
@@ -119,7 +131,7 @@ function connectWS() {
   ws = socket;
   socket.onopen = () => {
     const el = document.getElementById('wsStatus');
-    if (el) { el.textContent = '● 已联机'; el.className = 'badge b-green'; }
+    if (el) { el.textContent = lanUrl ? `● 主控地址 ${lanUrl}` : '● 已联机'; el.className = 'badge b-green'; }
   };
   socket.onmessage = (ev) => {
     let msg;
@@ -132,7 +144,7 @@ function connectWS() {
     ws = null;
     const el = document.getElementById('wsStatus');
     if (el) { el.textContent = '○ 重连中...'; el.className = 'badge b-red'; }
-    reconnectTimer = setTimeout(connectWS, 2000);
+    scheduleReconnect();
   };
 }
 
@@ -143,7 +155,9 @@ window.addEventListener('pagehide', () => {
   socket?.close();
 });
 window.addEventListener('pageshow', event => {
-  if (event.persisted && !IS_OFFLINE) connectWS();
+  if (!event.persisted) return;
+  if (IS_OFFLINE) scheduleReconnect();
+  else connectWS();
 });
 
 function showToast(title, body) {
@@ -1662,6 +1676,7 @@ document.getElementById('btnConnectServer')?.addEventListener('click', doConnect
 document.getElementById('loginServerUrl')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doConnectServer(); });
 
 if (IS_OFFLINE) {
+  if (window.reelDesktop?.rediscoverHost) scheduleReconnect();
   const st = document.getElementById('loginHostStatus');
   if (st) {
     st.textContent = '○ 未搜到主机（点击重试）';
@@ -1678,7 +1693,10 @@ if (IS_OFFLINE) {
   fetch('/api/info').then(r => r.json()).then(info => {
     const el = document.getElementById('wsStatus');
     if (el && info.lanUrl) {
-      el.textContent = `● 主控地址 ${info.lanUrl}`;
+      lanUrl = info.lanUrl;
+      el.textContent = `● 主控地址 ${lanUrl}`;
+      const status = document.getElementById('loginHostStatus');
+      if (status) status.textContent = `● 已连主机 :${info.port}`;
       el.title = '点击复制局域网主控地址';
       el.style.cursor = 'pointer';
       el.onclick = () => { navigator.clipboard?.writeText(info.lanUrl); showToast('已复制主控地址', info.lanUrl); };

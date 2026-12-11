@@ -87,6 +87,7 @@ let todoWin = null;
 let connectionAttempt = 0;
 let hostStartup = null;
 let localHostUrl = '';
+let rediscovery = null;
 let hostLogin = null;
 let updateInProgress = false;
 
@@ -201,7 +202,7 @@ async function startClientFlow() {
 }
 
 function getLocalServer() {
-  process.env.PORT = String(activeCfg.port || 3456);
+  process.env.PORT = String(activeCfg.port ?? 3456);
   process.env.REELSYNC_DATA_DIR = path.join(app.getPath('userData'), 'data');
   return require(path.join(__dirname, '..', 'server', 'index.js'));
 }
@@ -210,8 +211,8 @@ async function startHostFlow(admin) {
   const win = ensureMainWin();
   const service = getLocalServer();
   if (!localHostUrl) {
-    hostStartup ??= service.startServer().then(port => {
-      localHostUrl = `http://127.0.0.1:${port}`;
+    hostStartup ??= service.startServer().then(actualPort => {
+      localHostUrl = `http://127.0.0.1:${actualPort}`;
     }).finally(() => { hostStartup = null; });
     await hostStartup;
   }
@@ -351,6 +352,34 @@ ipcMain.on('retry-discover', (event) => {
     void startClientFlow().catch(console.warn);
   } catch (err) { console.warn(err.message); }
 });
+// A renderer on the old origin cannot move its HTTP APIs to another port.
+ipcMain.handle('rediscover-host', (event) => {
+  if (localHostUrl || (!isMainPage(event) && !isMainPage(event, true))) return;
+  if (rediscovery) return rediscovery;
+  const attempt = connectionAttempt;
+  const win = mainWin;
+  const previous = serverUrl;
+  rediscovery = (async () => {
+    if (previous && await isServerAlive(previous)) return;
+    const found = await discoverLanHost();
+    if (!found || attempt !== connectionAttempt || win.isDestroyed() || serverUrl !== previous) return;
+    if (httpUrl(previous)?.origin === found) return; // The existing socket can now reconnect.
+    try {
+      await loadServer(win, found);
+    } catch (err) {
+      if (attempt === connectionAttempt && serverUrl === found && !win.isDestroyed()) {
+        serverUrl = '';
+        await showOffline(win);
+      }
+      throw err;
+    }
+    if (todoWin && !todoWin.isDestroyed() && serverUrl === found) {
+      await todoWin.loadURL(`${found}/?mode=todo`).catch(err => console.warn(err.message));
+    }
+  })().finally(() => { rediscovery = null; });
+  return rediscovery;
+});
+
 function getAdminsCachePath() {
   return path.join(app.getPath('userData'), 'reelsync.admins.json');
 }

@@ -7,7 +7,8 @@ const { randomUUID } = require('crypto');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
 
-let port = Number(process.env.PORT || 3456);
+const preferredPort = Number(process.env.PORT || 3456);
+let actualPort;
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|tiff?|ico|heic|heif|tga|exr|psd)$/i;
 const VIDEO_EXT = /\.(mp4|mov|mkv|avi|webm|m4v|mpg|mpeg|wmv|mxf|flv|3gp)$/i;
 const DATA_DIR = process.env.REELSYNC_DATA_DIR || path.join(__dirname, 'data');
@@ -690,7 +691,7 @@ app.get('/api/check-update', async (req, res) => {
 const dgram = require('dgram');
 
 app.get('/api/info', (_req, res) => {
-  res.json({ lanUrl: `http://${getLanIp()}:${port}`, port });
+  res.json({ lanUrl: `http://${getLanIp()}:${actualPort}`, port: actualPort });
 });
 
 app.use((err, _req, res, next) => {
@@ -742,7 +743,7 @@ function startDiscovery() {
   udp.bind(() => {
     try { udp.setBroadcast(true); } catch (err) { console.warn(err.message); close(); return; }
     const send = () => {
-      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: `http://${getLanIp()}:${port}` }));
+      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: `http://${getLanIp()}:${actualPort}` }));
       udp.send(msg, 41234, '255.255.255.255', () => {});
     };
     send();
@@ -751,20 +752,31 @@ function startDiscovery() {
   });
 }
 
-function startServer() {
+function listen(port) {
   return new Promise((resolve, reject) => {
     const onError = err => { server.off('listening', onListen); reject(err); };
-    const onListen = () => {
-      server.off('error', onError);
-      port = server.address().port;
-      console.log(`ReelSync: http://127.0.0.1:${port} · http://${getLanIp()}:${port}`);
-      startDiscovery();
-      resolve(port);
-    };
+    const onListen = () => { server.off('error', onError); resolve(); };
     server.once('error', onError);
     server.once('listening', onListen);
     try { server.listen(port, '0.0.0.0'); } catch (err) { server.off('error', onError); onError(err); }
   });
+}
+
+async function startServer() {
+  const candidates = new Set(preferredPort === 0 ? [0] : [preferredPort, 13456, 23456, 34560, 0]);
+  for (const port of candidates) {
+    try {
+      await listen(port);
+    } catch (err) {
+      if (!['EACCES', 'EADDRINUSE'].includes(err.code) || port === 0) throw err;
+      console.warn(`ReelSync: port ${port} unavailable (${err.code}), trying the next port`);
+      continue;
+    }
+    actualPort = server.address().port;
+    console.log(`ReelSync: listening on port ${actualPort} (preferred: ${preferredPort}) · http://127.0.0.1:${actualPort} · http://${getLanIp()}:${actualPort}`);
+    startDiscovery();
+    return actualPort;
+  }
 }
 
 function findUser(phone) {
