@@ -468,8 +468,14 @@ ipcMain.on('sync-admins-cache', (event, admins) => {
   if (!isMainPage(event)) return;
   try {
     if (Array.isArray(admins)) {
-      const data = JSON.stringify(admins, null, 2);
       const file = getAdminsCachePath();
+      let previous = [];
+      try {
+        const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (Array.isArray(saved)) previous = saved;
+      } catch {}
+      const byPhone = new Map([...previous, ...admins].map(admin => [admin.phone, admin]));
+      const data = JSON.stringify([...byPhone.values()], null, 2);
       if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === data) return;
       fs.writeFileSync(file + '.tmp', data, 'utf8');
       fs.renameSync(file + '.tmp', file);

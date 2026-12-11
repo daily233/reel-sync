@@ -300,6 +300,7 @@
           <div style="position:relative;">
             <button id="btnPrevImg" class="hidden" title="上一张 (←)" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);z-index:5;padding:6px 9px;background:rgba(15,18,24,0.75);">◀</button>
             <canvas id="reviewCanvas" width="520" height="270" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair;"></canvas>
+            <div id="reviewMediaEmpty" class="review-media-empty hidden"></div>
             <video id="reviewVideo" controls playsinline class="hidden" style="width:100%;max-height:360px;background:#000;border:1px solid var(--border);border-radius:8px;"></video>
             <button id="btnNextImg" class="hidden" title="下一张 (→)" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);z-index:5;padding:6px 9px;background:rgba(15,18,24,0.75);">▶</button>
           </div>
@@ -350,7 +351,7 @@
     <div id="quickReworkImages" class="quick-rework-images"></div>
     <div id="quickReworkError" role="alert"></div>
     <div class="quick-rework-actions">
-      <button id="quickReworkPick" type="button">添加图片</button>
+      <button id="quickReworkPick" type="button" title="附上意见图片" aria-label="附上意见图片"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg></button>
       <input id="quickReworkFiles" type="file" accept="image/*" multiple hidden />
       <button id="quickReworkCancel" type="button">取消</button>
       <button id="quickReworkSubmit" type="submit" class="btn-primary">发送返修</button>

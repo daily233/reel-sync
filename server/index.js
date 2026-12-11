@@ -1,9 +1,10 @@
-const { normalizeShotStatuses, syncStageReviews } = require('../web/status');
+const { normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { isDeepStrictEqual } = require('node:util');
 const { randomUUID } = require('crypto');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
@@ -114,6 +115,51 @@ if (fs.existsSync(DB_FILE)) {
   }
 }
 
+const stages = ['draft', 'screening', 'director'];
+const reviewCells = stages.flatMap(stage => [
+  [stage, 'image'], [stage, 'video'], ...(stage === 'screening' ? [] : [[stage, 'vfx']])
+]);
+function reviewCell(shot, stage, track) {
+  return track === 'vfx' ? shot?.vfx?.[stage] : shot?.stages?.[stage]?.[track];
+}
+function ensureHistoryIds(shot, users) {
+  for (const [stage, track] of reviewCells) {
+    for (const entry of reviewCell(shot, stage, track)?.history || []) {
+      entry.id ??= randomUUID();
+      if (!Object.hasOwn(entry, 'authorId')) {
+        const authors = users.filter(user => user.name === entry.user);
+        entry.authorId = authors.length === 1 ? authors[0].id : null;
+      }
+    }
+  }
+}
+db.shots.forEach(shot => {
+  shot.uid ??= randomUUID();
+  ensureHistoryIds(shot, db.users);
+});
+
+function publicState() {
+  return { ...db, users: db.users.map(({ password, ...user }) => user) };
+}
+
+const sessions = new Map();
+const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
+function sessionToken(req) {
+  return req.headers.cookie?.match(/(?:^|; *)reelsync_session=([a-f0-9-]+)(?:;|$)/)?.[1];
+}
+function requireUser(req, res, next) {
+  const token = sessionToken(req);
+  const session = sessions.get(token);
+  const user = session && db.users.find(item =>
+    item.id === session.userId && item.password === session.password && item.status !== 'pending');
+  if (!user || session.expires <= Date.now()) {
+    sessions.delete(token);
+    return res.status(401).json({ ok: false, error: '请重新登录' });
+  }
+  req.reelUser = user;
+  next();
+}
+
 function saveDB(next) {
   const tmp = DB_FILE + '.' + randomUUID() + '.tmp';
   try {
@@ -127,7 +173,7 @@ function saveDB(next) {
 
 function commitState(next) {
   saveDB({ ...next, _rev: (db._rev || 0) + 1 });
-  broadcast('state:sync', db);
+  broadcast('state:sync', publicState());
 }
 
 function safeSegment(value) {
@@ -218,7 +264,7 @@ wss.on('connection', (ws) => {
   ws.on('error', () => ws.terminate());
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-  ws.send(JSON.stringify({ type: 'state:sync', payload: db }));
+  ws.send(JSON.stringify({ type: 'state:sync', payload: publicState() }));
 });
 
 const heartbeat = setInterval(() => {
@@ -231,21 +277,12 @@ heartbeat.unref();
 wss.on('close', () => clearInterval(heartbeat));
 
 // 获取全量状态
-app.get('/api/state', (_req, res) => res.json(db));
+app.get('/api/state', (_req, res) => res.json(publicState()));
 
-function mergeHistory(oldHist = [], newHist = []) {
-  const seen = new Set();
-  const out = [];
-  [...oldHist, ...newHist].forEach(h => {
-    const key = `${h.time}|${h.user}|${h.action}|${h.comment}`;
-    if (!seen.has(key)) { seen.add(key); out.push(h); }
-  });
-  return out;
-}
-function mergeCell(oldCell, newCell, versioned) {
+function mergeCell(oldCell, newCell) {
   if (!oldCell) return newCell;
   if (!newCell) return oldCell;
-  const merged = { ...newCell, history: versioned ? newCell.history : mergeHistory(oldCell.history, newCell.history) };
+  const merged = { ...newCell };
   if ((newCell.status === 'approved' || newCell.status === 'rework') && oldCell.status !== newCell.status) {
     merged.status = oldCell.status;
   }
@@ -253,10 +290,10 @@ function mergeCell(oldCell, newCell, versioned) {
 }
 
 // 同步状态（服务端权限校验 + 并发安全合并 + 评论防覆盖）
-app.post('/api/state', (req, res) => {
-  const { nextState, notify, actor, baseRev } = req.body || {};
+app.post('/api/state', requireUser, (req, res) => {
+  const { nextState, notify, baseRev } = req.body || {};
   if (!validState(nextState)) return res.status(400).json({ ok: false, error: '状态数据无效' });
-  if (baseRev != null && (!Number.isSafeInteger(baseRev) || baseRev < 0)) {
+  if (!Number.isSafeInteger(baseRev) || baseRev < 0) {
     return res.status(400).json({ ok: false, error: '状态版本号无效' });
   }
   if (typeof baseRev === 'number' && baseRev !== (db._rev || 0)) {
@@ -264,7 +301,8 @@ app.post('/api/state', (req, res) => {
   }
 
   normalizeShotStatuses(nextState.shots);
-  const actorUser = (db.users || []).find(u => u.name === actor && u.status !== 'pending');
+  const actorUser = req.reelUser;
+  const actor = actorUser.name;
   const isAll = Boolean(actorUser?.perms?.all);
   const canManage = Boolean(isAll || actorUser?.perms?.manage);
   const canImgRev = Boolean(isAll || actorUser?.perms?.imgReview);
@@ -274,6 +312,34 @@ app.post('/api/state', (req, res) => {
   const defEp = db.config?.episode || 'EP401';
   const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
   const oldMap = new Map(db.shots.map(shot => [shotKey(shot), shot]));
+
+  if (!canManage) {
+    nextState.users = db.users;
+  } else {
+    const usersById = new Map(nextState.users.map(user => [user.id, user]));
+    if (usersById.size !== nextState.users.length) {
+      return res.status(400).json({ ok: false, error: '存在重复成员' });
+    }
+    for (const oldUser of db.users) {
+      const incoming = usersById.get(oldUser.id);
+      if (incoming) incoming.password ??= oldUser.password;
+      if (isDeepStrictEqual(incoming, oldUser)) continue;
+      const self = oldUser.id === actorUser.id;
+      const selfProfile = self && incoming && isDeepStrictEqual(incoming.perms, oldUser.perms)
+        && incoming.status === oldUser.status;
+      if (!selfProfile && (!incoming && self || reviewRoleRank(actorUser) <= reviewRoleRank(oldUser)
+        || (incoming && reviewRoleRank(actorUser) <= reviewRoleRank(incoming)))) {
+        return res.status(403).json({ ok: false, error: '无权管理该成员或授予相应权限' });
+      }
+    }
+    if (nextState.users.some(user => !db.users.some(old => old.id === user.id)
+      && reviewRoleRank(user) >= reviewRoleRank(actorUser))) {
+      return res.status(403).json({ ok: false, error: '无权授予相应权限' });
+    }
+    if (new Set(nextState.users.map(user => user.phone)).size !== nextState.users.length) {
+      return res.status(400).json({ ok: false, error: '手机号已存在' });
+    }
+  }
 
   // 1. 权限保护：非管理员/组长禁止篡改配置、周期、人员权限及删增镜头
   if (actorUser && !isLeaderOrAdmin) {
@@ -289,54 +355,165 @@ app.post('/api/state', (req, res) => {
       // 普通组员仅允许更新分配给自己的轨道
       if (oldShot.imgAssignee === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image, baseRev != null);
+          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image);
         });
       }
       if (oldShot.vidAssignee === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video, baseRev != null);
+          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video);
         });
       }
       if (oldShot.hasVfx && (oldShot.vfxAssignee ?? oldShot.vidAssignee) === actor) {
         ['draft', 'director'].forEach(sk => {
-          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk], baseRev != null);
+          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk]);
         });
       }
       return merged;
     });
-  } else if (baseRev == null) {
-    // 2. 旧客户端未提供版本时保留服务端待审批用户与历史评论
-    const serverPending = (db.users || []).filter(u => u.status === 'pending');
-    serverPending.forEach(pu => {
-      if (!nextState.users.some(u => u.id === pu.id || u.phone === pu.phone)) nextState.users.push(pu);
-    });
-    (nextState.shots || []).forEach(ns => {
-      const os = oldMap.get(shotKey(ns));
-      if (!os) return;
-      ['draft', 'screening', 'director'].forEach(sk => {
-        if (os.stages?.[sk]?.image && ns.stages?.[sk]?.image) {
-          ns.stages[sk].image.history = mergeHistory(os.stages[sk].image.history, ns.stages[sk].image.history);
-        }
-        if (os.stages?.[sk]?.video && ns.stages?.[sk]?.video) {
-          ns.stages[sk].video.history = mergeHistory(os.stages[sk].video.history, ns.stages[sk].video.history);
-        }
-      });
-      ['draft', 'director'].forEach(sk => {
-        if (os.vfx?.[sk] && ns.vfx?.[sk]) {
-          ns.vfx[sk].history = mergeHistory(os.vfx[sk].history, ns.vfx[sk].history);
-        }
-      });
-    });
   }
 
+  const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
+  const seen = new Set();
   nextState.shots = nextState.shots.map(shot => shot.episode ? shot : { ...shot, episode: defEp });
   for (const shot of nextState.shots) {
-    const previous = oldMap.get(shotKey(shot));
-    if (previous && previous !== shot) syncStageReviews(previous, shot, actor, nowTimeBJ());
+    const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
+    if (previous === shot) continue;
+    shot.uid = previous?.uid || randomUUID();
+    if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
+    seen.add(shot.uid);
+    for (const [stage, track] of reviewCells) {
+      const before = reviewCell(previous, stage, track);
+      const cell = reviewCell(shot, stage, track);
+      const history = cell?.history || [];
+      const oldHistory = before?.history || [];
+      if (!Array.isArray(history) || history.length < oldHistory.length) {
+        return res.status(403).json({ ok: false, error: '不能删除审核记录' });
+      }
+      for (const [index, entry] of history.entries()) {
+        if (!isRecord(entry)) return res.status(400).json({ ok: false, error: '审核记录无效' });
+        const original = oldHistory[index];
+        if (original) {
+          const { resolvedInVersion, ...content } = entry;
+          const { resolvedInVersion: oldResolution, ...oldContent } = original;
+          if (!isDeepStrictEqual(content, oldContent)) {
+            return res.status(403).json({ ok: false, error: '请通过意见编辑接口修改审核记录' });
+          }
+          if (resolvedInVersion !== oldResolution && !isLeaderOrAdmin) {
+            return res.status(403).json({ ok: false, error: '无权复核意见' });
+          }
+        } else {
+          if (!/^[0-9a-f]{32}$/.test(entry.id || '') || history.slice(0, index).some(item => item.id === entry.id)) {
+            entry.id = randomUUID();
+          }
+          entry.authorId = actorUser.id;
+          entry.user = actor;
+        }
+      }
+      if (before && cell && history.length === oldHistory.length
+        && (!isDeepStrictEqual(cell.latestComment, before.latestComment) || !isDeepStrictEqual(cell.latestImages, before.latestImages))) {
+        return res.status(403).json({ ok: false, error: '修改意见需保留审核记录' });
+      }
+    }
+    if (previous) syncStageReviews(previous, shot, actor, nowTimeBJ(), actorUser.id);
+    ensureHistoryIds(shot, db.users);
   }
   commitState(nextState);
   if (notify) broadcast('notify', notify);
   res.json({ ok: true, rev: db._rev });
+});
+
+function checkReviewRevision(req, res, next) {
+  if (req.body?.baseRev !== (db._rev || 0)) {
+    return res.status(409).json({ ok: false, error: '主机状态已更新，请重新操作' });
+  }
+  next();
+}
+
+app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => {
+  const actor = req.reelUser;
+  if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.vidReview)) {
+    return res.status(403).json({ ok: false, error: '无权批量切换视频状态' });
+  }
+  const { targets, status } = req.body;
+  if (!Array.isArray(targets) || !targets.length || !videoReviewStatuses.includes(status)) {
+    return res.status(400).json({ ok: false, error: '请选择镜头和目标状态' });
+  }
+  const next = structuredClone(db);
+  const byUid = new Map(next.shots.map((shot, index) => [shot.uid, index]));
+  const seen = new Set();
+  let changed = 0;
+  for (const target of targets) {
+    const index = byUid.get(target?.uid);
+    const shot = next.shots[index];
+    const stage = target?.stage;
+    const cell = reviewCell(shot, stage, 'video');
+    if (!stages.includes(stage) || !cell || cell.status === 'locked') {
+      return res.status(400).json({ ok: false, error: '批量操作包含未开放的视频审核项' });
+    }
+    const key = JSON.stringify([shot.uid, stage]);
+    if (seen.has(key) || cell.status === status) continue;
+    seen.add(key);
+    const previous = db.shots[index];
+    const time = nowTimeBJ();
+    const entry = {
+      id: randomUUID(), authorId: actor.id, time, user: actor.name, action: '批量切换状态',
+      fromStatus: cell.status, toStatus: status, images: []
+    };
+    entry.comment = historyStatusText(entry);
+    (cell.history ??= []).push(entry);
+    cell.status = status;
+    syncStageReviews(previous, shot, actor.name, time, actor.id);
+    ensureHistoryIds(shot, db.users);
+    changed++;
+  }
+  if (changed) {
+    commitState(next);
+    broadcast('notify', { title: '视频状态已更新', body: `${changed} 项视频审核` });
+  }
+  res.json({ ok: true, changed, state: publicState() });
+});
+
+app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) => {
+  const { uid, stage, track, id, comment, images = undefined } = req.body;
+  const next = structuredClone(db);
+  const shot = next.shots.find(item => item.uid === uid);
+  const cell = reviewCell(shot, stage, track);
+  const entry = cell?.history?.find(item => item.id === id);
+  if (!entry || !reviewCells.some(([s, t]) => s === stage && t === track)) {
+    return res.status(404).json({ ok: false, error: '审核意见不存在' });
+  }
+  const author = db.users.find(user => user.id === entry.authorId);
+  if (!canEditReview(req.reelUser, author)) {
+    return res.status(403).json({ ok: false, error: '无权编辑该意见' });
+  }
+  const text = typeof comment === 'string' ? comment.trim() : '';
+  const attachments = images === undefined ? (entry.images || []) : images;
+  const oldImages = entry.images || [];
+  if (!Array.isArray(attachments) || attachments.length > 50 || attachments.some(url =>
+    typeof url !== 'string' || (!oldImages.includes(url) && !/^\/comment-images\/cmt_[a-f0-9-]+\.[a-z0-9]+$/.test(url)))) {
+    return res.status(400).json({ ok: false, error: '意见附图无效' });
+  }
+  const oldText = entry.comment === historyStatusText(entry) ? '' : entry.comment;
+  if ((!text && !attachments.length) || text.length > 8000 || (!oldText && !oldImages.length)) {
+    return res.status(400).json({ ok: false, error: '请输入意见正文或附上图片' });
+  }
+  const current = cell.history.findLast(item => {
+    const imagesMatch = isDeepStrictEqual(cell.latestImages || [], item.images || []);
+    return imagesMatch && (item.comment ? (
+      cell.latestComment === item.comment || cell.latestComment?.endsWith('：' + item.comment)
+      || cell.latestComment === '🚨[视审退回·待确认] ' + item.comment
+    ) : !cell.latestComment && item.images?.length);
+  });
+  if (current === entry) {
+    const prefix = oldText ? cell.latestComment.slice(0, -oldText.length) : '';
+    cell.latestComment = text ? prefix + text : '';
+    cell.latestImages = attachments;
+  }
+  entry.comment = text;
+  entry.images = attachments;
+  entry.editedAt = nowTimeBJ();
+  commitState(next);
+  res.json({ ok: true, state: publicState() });
 });
 
 // 扫描视频总目录下的所有集数（及不分大小写检测 MP4 / FIX）
@@ -574,7 +751,7 @@ app.post('/api/upload', uploadDisk.array('files', 50), (req, res) => {
 
 // 上传审核评论参考图
 const uploadComment = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4 } });
-app.post('/api/comment-image', uploadComment.single('file'), (req, res) => {
+app.post('/api/comment-image', requireUser, uploadComment.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ ok: false, error: '请选择参考图' });
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   if (!IMAGE_EXT.test(ext)) return res.status(400).json({ ok: false, error: '不支持的参考图类型' });
@@ -606,7 +783,23 @@ app.post('/api/login', (req, res) => {
   const user = (db.users || []).find(u => u.phone === String(phone || '').trim() && u.password === String(password || ''));
   if (!user) return res.status(401).json({ ok: false, error: '手机号或密码错误' });
   if (user.status === 'pending') return res.status(403).json({ ok: false, error: '账号正在等待管理员审批，请稍后再试' });
+  const token = randomUUID();
+  const now = Date.now();
+  for (const [key, session] of sessions) if (session.expires <= now) sessions.delete(key);
+  sessions.delete(sessionToken(req));
+  sessions.set(token, { userId: user.id, password: user.password, expires: now + sessionLifetime });
+  res.cookie('reelsync_session', token, { httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: sessionLifetime, path: '/' });
   res.json({ ok: true, user: { id: user.id, name: user.name, phone: user.phone, perms: user.perms } });
+});
+
+app.get('/api/session', requireUser, (req, res) => {
+  const { id, name } = req.reelUser;
+  res.json({ user: { id, name } });
+});
+
+app.post('/api/logout', (req, res) => {
+  sessions.delete(sessionToken(req));
+  res.clearCookie('reelsync_session', { path: '/' }).json({ ok: true });
 });
 
 // 新成员注册（提交后推送给管理员审批）

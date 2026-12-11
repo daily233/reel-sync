@@ -60,7 +60,11 @@
     return aliases.has(action) ? getStatusMeta(action).label : action;
   }
 
-  function syncStageReviews(previous, shot, actor, time) {
+  function newReviewId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function syncStageReviews(previous, shot, actor, time, authorId) {
     for (const key of ['screening', 'director']) {
       const before = previous.stages?.[key];
       const stage = shot.stages?.[key];
@@ -77,14 +81,14 @@
         const comment = '氛围帧有返修';
         video.latestComment = [...new Set([comment, ...(video.latestComment || '').split('\n').filter(Boolean)])].join('\n');
         (video.history ??= []).push({
-          time, user: actor || '系统', action: '联动返修', comment,
+          id: newReviewId(), authorId: authorId ?? null, time, user: actor || '系统', action: '联动返修', comment,
           fromStatus: video.status, toStatus: 'rework', version: video.version
         });
         video.status = 'rework';
       } else if (video.status === 'approved' && before.video.status !== 'approved' && image.status !== 'approved') {
         const comment = '视频通过，氛围帧同步通过';
         (image.history ??= []).push({
-          time, user: actor || '系统', action: '联动通过', comment,
+          id: newReviewId(), authorId: authorId ?? null, time, user: actor || '系统', action: '联动通过', comment,
           fromStatus: image.status, toStatus: 'approved', version: image.version
         });
         image.status = 'approved';
@@ -94,7 +98,17 @@
     }
   }
 
-  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews };
+  const videoReviewStatuses = ['todo', 'pending', 'rework', 'director_review', 'upscale_1080', 'pending_1080', 'approved'];
+
+  function reviewRoleRank(user) {
+    return user?.perms?.all ? 2 : user?.perms?.manage ? 1 : 0;
+  }
+
+  function canEditReview(actor, author) {
+    return Boolean(actor && author && (actor.id === author.id || reviewRoleRank(actor) > reviewRoleRank(author)));
+  }
+
+  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();
