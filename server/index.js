@@ -1,4 +1,4 @@
-const { normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -116,6 +116,12 @@ if (fs.existsSync(DB_FILE)) {
 }
 
 const stages = ['draft', 'screening', 'director'];
+const stageLabels = { draft: '初稿', screening: '审片', director: '导审' };
+const globalNoticeTitles = new Set([
+  '已删除集数', '已删除文件', '已批准新成员', '添加成员成功', '目录配置已保存',
+  '已新增镜头', '已新建集数', '复核完成', '批量标记特效', '批量取消特效',
+  '已推进至审片', '已推进至导审', '拍屏无需改图', '无需改图'
+]);
 const reviewCells = stages.flatMap(stage => [
   [stage, 'image'], [stage, 'video'], ...(stage === 'screening' ? [] : [[stage, 'vfx']])
 ]);
@@ -151,17 +157,22 @@ function setSessionCookie(req, res, token) {
 function sessionToken(req) {
   return req.headers.cookie?.match(/(?:^|; *)reelsync_session=([a-f0-9-]+)(?:;|$)/)?.[1];
 }
+function sessionUser(token) {
+  const session = sessions.get(token);
+  if (!session || session.expires <= Date.now()) return null;
+  return db.users.find(user => user.id === session.userId
+    && user.password === session.password && user.status !== 'pending');
+}
+
 function requireUser(req, res, next) {
   const token = sessionToken(req);
-  const session = sessions.get(token);
-  const user = session && db.users.find(item =>
-    item.id === session.userId && item.password === session.password && item.status !== 'pending');
+  const user = sessionUser(token);
   const now = Date.now();
-  if (!user || session.expires <= now) {
+  if (!user) {
     sessions.delete(token);
     return res.status(401).json({ ok: false, error: '请重新登录' });
   }
-  session.expires = now + sessionLifetime;
+  sessions.get(token).expires = now + sessionLifetime;
   setSessionCookie(req, res, token);
   req.reelUser = user;
   next();
@@ -178,9 +189,92 @@ function saveDB(next) {
   }
 }
 
-function commitState(next) {
+function newStatusEntry(before, cell) {
+  const entry = cell?.history?.at(-1);
+  if (entry?.toStatus && entry.toStatus === cell.status
+    && cell.history.length > (before?.history?.length || 0)) return entry;
+}
+
+function commitState(next, actor) {
+  const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
+  const changes = [];
+  for (const shot of next.shots) {
+    const previous = previousByUid.get(shot.uid);
+    if (previous === shot) continue;
+    delete shot.assignmentHistory;
+    delete shot.imageRevisionNotices;
+    if (!previous) continue;
+    const assignments = ['image', 'video', 'vfx'].filter(track => (track !== 'vfx' || shot.hasVfx)
+      && (getAssignee(previous, track) !== getAssignee(shot, track)
+        || (track === 'vfx' && (previous.vfxAssignee == null) !== (shot.vfxAssignee == null))));
+    const history = [...(previous.assignmentHistory || [])];
+    if (actor) {
+      for (const track of assignments) {
+        history.push({ track, assignee: getAssignee(shot, track), user: actor.name, time: nowTimeBJ() });
+      }
+    }
+    if (history.length) shot.assignmentHistory = history;
+
+    const videoChanged = stages.some(stage => {
+      const before = reviewCell(previous, stage, 'video');
+      const after = reviewCell(shot, stage, 'video');
+      return before?.status !== after?.status || newStatusEntry(before, after);
+    });
+    const notices = videoChanged ? {} : { ...previous.imageRevisionNotices };
+    for (const stage of stages) {
+      const oldImage = reviewCell(previous, stage, 'image');
+      const image = reviewCell(shot, stage, 'image');
+      const oldVideo = reviewCell(previous, stage, 'video');
+      const video = reviewCell(shot, stage, 'video');
+      if (image?.status !== 'approved' || oldImage?.status === 'approved' || !video) continue;
+      // An image approval may open a locked video task as part of the same operation.
+      const opensVideo = oldVideo?.status === 'locked' && video.status === 'todo';
+      if (videoChanged && !opensVideo) continue;
+      notices[stage] = true;
+    }
+    if (Object.keys(notices).length) shot.imageRevisionNotices = notices;
+    changes.push({ previous, shot, assignments });
+  }
   saveDB({ ...next, _rev: (db._rev || 0) + 1 });
   broadcast('state:sync', publicState());
+  if (!actor) return;
+  for (const { previous, shot, assignments } of changes) notifyShotChanges(previous, shot, assignments, actor);
+}
+
+function notifyShotChanges(previous, shot, assignments, actor) {
+  const shotLabel = `${shot.episode} · ${shot.id}`;
+  const forReview = (track, user) => user.perms?.all || user.perms?.[track === 'image' ? 'imgReview' : 'vidReview'];
+  for (const track of assignments) {
+    const maker = getAssignee(shot, track);
+    broadcast('notify', {
+      title: `${trackLabels[track]}制作人员 → ${assigneeLabel(maker)}`, body: shotLabel,
+      shotUid: shot.uid, track, maker
+    }, user => maker ? user.name === maker : user.id === actor.id);
+  }
+  for (const [stage, track] of reviewCells) {
+    if (track === 'vfx' && !shot.hasVfx) continue;
+    const before = reviewCell(previous, stage, track);
+    const cell = reviewCell(shot, stage, track);
+    const { queue, label } = getStatusMeta(cell?.status);
+    if (!queue && cell?.status !== 'approved') continue;
+    const entry = newStatusEntry(before, cell);
+    if (before?.status === cell.status && !entry) continue;
+    const maker = getAssignee(shot, track);
+    const comment = entry && entry.comment !== historyStatusText(entry) ? entry.comment : '';
+    const body = [shotLabel, stageLabels[stage], `制作：${assigneeLabel(maker)}`, comment].filter(Boolean).join(' · ');
+    broadcast('notify', {
+      title: queue === 'review' ? `${trackLabels[track]}${label}` : `${trackLabels[track]}${label} → ${assigneeLabel(maker)}`,
+      body,
+      shotUid: shot.uid, track, maker
+    }, user => queue === 'review' ? forReview(track, user) : (maker ? user.name === maker : user.id === actor.id));
+  }
+  for (const stage of stages) {
+    if (!shot.imageRevisionNotices?.[stage] || reviewCell(previous, stage, 'image')?.status === 'approved') continue;
+    broadcast('notify', { title: '氛围帧已修改', body: shotLabel }, user => forReview('video', user));
+  }
+  if (shot.ly?.animFixState === 'wait_img_reviewer' && previous.ly?.animFixState !== 'wait_img_reviewer') {
+    broadcast('notify', { title: '拍屏已改完，待图审确认', body: shotLabel }, user => forReview('image', user));
+  }
 }
 
 function safeSegment(value) {
@@ -224,7 +318,7 @@ function findSubdirCaseInsensitive(parentDir, targetName) {
 function buildArchiveDir(shot, stageKey, trackKey, episode) {
   const stLabel = stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审');
   if (trackKey === 'image') {
-    return path.join(cleanWinPath(db.config.imageRoot), shot.imgAssignee || '未分配', stLabel);
+    return path.join(cleanWinPath(db.config.imageRoot), assigneeLabel(getAssignee(shot, 'image')), stLabel);
   }
   const ep = episode || shot.episode || db.config.episode;
   const epDir = findSubdirCaseInsensitive(db.config.videoRoot, ep);
@@ -257,17 +351,22 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 wss.on('error', err => { if (server.listening) console.error('WebSocket server error:', err.message); });
 
-function broadcast(type, payload) {
+function broadcast(type, payload, acceptsUser) {
   const msg = JSON.stringify({ type, payload });
   const size = Buffer.byteLength(msg);
   wss.clients.forEach(c => {
     if (c.readyState !== 1) return;
+    if (acceptsUser) {
+      const user = sessionUser(c.sessionToken);
+      if (!user || !acceptsUser(user)) return;
+    }
     if (c.bufferedAmount > 0 && c.bufferedAmount + size > 64 * 1024 * 1024) c.terminate();
     else c.send(msg);
   });
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  ws.sessionToken = sessionToken(req);
   ws.on('error', () => ws.terminate());
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
@@ -360,17 +459,17 @@ app.post('/api/state', requireUser, (req, res) => {
       if (!ns) return oldShot;
       const merged = structuredClone(oldShot);
       // 普通组员仅允许更新分配给自己的轨道
-      if (oldShot.imgAssignee === actor) {
+      if (getAssignee(oldShot, 'image') === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
           merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image);
         });
       }
-      if (oldShot.vidAssignee === actor) {
+      if (getAssignee(oldShot, 'video') === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
           merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video);
         });
       }
-      if (oldShot.hasVfx && (oldShot.vfxAssignee ?? oldShot.vidAssignee) === actor) {
+      if (oldShot.hasVfx && getAssignee(oldShot, 'vfx') === actor) {
         ['draft', 'director'].forEach(sk => {
           merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk]);
         });
@@ -426,8 +525,11 @@ app.post('/api/state', requireUser, (req, res) => {
     if (previous) syncStageReviews(previous, shot, actor, nowTimeBJ(), actorUser.id);
     ensureHistoryIds(shot, db.users);
   }
-  commitState(nextState);
-  if (notify) broadcast('notify', notify);
+  commitState(nextState, actorUser);
+  // Older clients may send their own shot notifications. Those are produced from committed state.
+  if (globalNoticeTitles.has(notify?.title) && typeof notify.body === 'string') {
+    broadcast('notify', { title: notify.title, body: notify.body });
+  }
   res.json({ ok: true, rev: db._rev });
 });
 
@@ -482,10 +584,7 @@ function batchReviewStatus(req, res, track) {
     ensureHistoryIds(shot, db.users);
     changed++;
   }
-  if (changed) {
-    commitState(next);
-    broadcast('notify', { title: `${label}状态已更新`, body: `${changed} 项${label}审核` });
-  }
+  if (changed) commitState(next, actor);
   res.json({ ok: true, changed, state: publicState() });
 }
 app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
@@ -531,7 +630,7 @@ app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req,
   });
   const body = `${episode} 已切换 ${changed} 个，已进入审片或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个`;
   const feedback = { title: '整集切换审片', body };
-  if (changed) commitState({ ...db, shots });
+  if (changed) commitState({ ...db, shots }, actor);
   res.json({ ok: true, changed, alreadyStarted, notApproved, feedback, state: publicState() });
 });
 
@@ -717,7 +816,7 @@ function replaceFiles(replacements, stamp) {
   }
 }
 
-app.post('/api/upload', uploadDisk.array('files', 50), (req, res) => {
+app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) => {
   const uploaded = req.files || [];
   const partFiles = [];
   const replacements = [];
@@ -740,8 +839,13 @@ app.post('/api/upload', uploadDisk.array('files', 50), (req, res) => {
     const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
     const validStage = ['draft', 'director'].includes(stageKey) || (stageKey === 'screening' && trackKey !== 'vfx');
     if (!validTrack || !validStage || !safeSegment(ep) || !safeSegment(shot.id)
-        || (image && !safeSegment(shot.imgAssignee || '未分配')) || !uploaded.length || (!image && uploaded.length > 1)) {
+        || (image && !safeSegment(assigneeLabel(getAssignee(shot, 'image')))) || !uploaded.length || (!image && uploaded.length > 1)) {
       return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
+    }
+    const user = sessionUser(sessionToken(req));
+    if (!user) return res.status(401).json({ ok: false, error: '请重新登录' });
+    if (!(user.perms?.all || user.perms?.manage || getAssignee(shot, trackKey) === user.name)) {
+      return res.status(403).json({ ok: false, error: '制作人员已变更或无权上传' });
     }
     const extPattern = image ? IMAGE_EXT : VIDEO_EXT;
     if (uploaded.some(file => path.extname(file.originalname) && !extPattern.test(file.originalname))) {

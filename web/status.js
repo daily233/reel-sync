@@ -26,6 +26,7 @@
     升1080: 'upscale_1080',
     '1080待审': 'pending_1080',
     '1080待审核': 'pending_1080',
+    通过: 'approved',
     已通过: 'approved',
     已完成: 'approved'
   }));
@@ -124,7 +125,18 @@
     return Boolean(actor && author && (actor.id === author.id || reviewRoleRank(actor) > reviewRoleRank(author)));
   }
 
-  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage };
+  const trackLabels = { image: '氛围帧', video: '混制', vfx: '特效' };
+  function getAssignee(shot, track) {
+    const value = track === 'image' ? shot.imgAssignee
+      : track === 'vfx' ? (shot.vfxAssignee ?? shot.vidAssignee) : shot.vidAssignee;
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  function assigneeLabel(name) {
+    return name || '未分配';
+  }
+
+  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();
