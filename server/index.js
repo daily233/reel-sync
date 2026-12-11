@@ -296,7 +296,7 @@ app.post('/api/state', (req, res) => {
           merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video, baseRev != null);
         });
       }
-      if (oldShot.hasVfx && (oldShot.vfxAssignee || oldShot.vidAssignee) === actor) {
+      if (oldShot.hasVfx && (oldShot.vfxAssignee ?? oldShot.vidAssignee) === actor) {
         ['draft', 'director'].forEach(sk => {
           merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk], baseRev != null);
         });
