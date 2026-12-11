@@ -143,7 +143,11 @@ function publicState() {
 }
 
 const sessions = new Map();
-const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
+const sessionLifetime = 15 * 24 * 60 * 60 * 1000;
+
+function setSessionCookie(req, res, token) {
+  res.cookie('reelsync_session', token, { httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: sessionLifetime, path: '/' });
+}
 function sessionToken(req) {
   return req.headers.cookie?.match(/(?:^|; *)reelsync_session=([a-f0-9-]+)(?:;|$)/)?.[1];
 }
@@ -152,10 +156,13 @@ function requireUser(req, res, next) {
   const session = sessions.get(token);
   const user = session && db.users.find(item =>
     item.id === session.userId && item.password === session.password && item.status !== 'pending');
-  if (!user || session.expires <= Date.now()) {
+  const now = Date.now();
+  if (!user || session.expires <= now) {
     sessions.delete(token);
     return res.status(401).json({ ok: false, error: '请重新登录' });
   }
+  session.expires = now + sessionLifetime;
+  setSessionCookie(req, res, token);
   req.reelUser = user;
   next();
 }
@@ -788,7 +795,7 @@ app.post('/api/login', (req, res) => {
   for (const [key, session] of sessions) if (session.expires <= now) sessions.delete(key);
   sessions.delete(sessionToken(req));
   sessions.set(token, { userId: user.id, password: user.password, expires: now + sessionLifetime });
-  res.cookie('reelsync_session', token, { httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: sessionLifetime, path: '/' });
+  setSessionCookie(req, res, token);
   res.json({ ok: true, user: { id: user.id, name: user.name, phone: user.phone, perms: user.perms } });
 });
 

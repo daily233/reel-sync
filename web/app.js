@@ -64,14 +64,83 @@ function scheduleReconnect() {
   }, 2000);
 }
 
-async function fetchJSON(url, options) {
-  const response = await fetch(url, options);
-  const data = await response.json().catch(() => null);
-  if (response.status === 401 && url !== '/api/login' && url !== '/api/session') {
-    currentRole = '';
-    currentUserId = '';
-    renderAll();
+const sessionEndpoints = new Set([
+  '/api/session', '/api/state', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/comment'
+]);
+let sessionGeneration = 0;
+let automaticLogin = null;
+let logoutRequest = null;
+
+async function rememberedLogin() {
+  const desktop = await window.reelDesktop?.getRememberedLogin?.().catch(() => null);
+  if (desktop?.phone && desktop.password) return desktop;
+  try {
+    const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
+    return saved?.phone && saved.password ? saved : null;
+  } catch {
+    return null;
   }
+}
+
+function useSession(user) {
+  currentRole = user.name;
+  currentUserId = user.id;
+}
+
+async function requestLogin(phone, password) {
+  const response = await fetchJSON('/api/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone, password }), signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok || !response.user) throw new Error(response.error || '登录失败');
+  return response.user;
+}
+
+function recoverSession(generation, userId) {
+  if (logoutRequest) return false;
+  if (generation !== sessionGeneration) return Boolean(currentUserId && (!userId || userId === currentUserId));
+  if (!automaticLogin) {
+    automaticLogin = (async () => {
+      const saved = await rememberedLogin();
+      const activeUser = getCurrentUser();
+      if (!saved || generation !== sessionGeneration || (activeUser && saved.phone !== activeUser.phone)) return false;
+      const user = await requestLogin(saved.phone, saved.password);
+      if (generation !== sessionGeneration || (userId && user.id !== userId)) return false;
+      useSession(user);
+      sessionGeneration++;
+      return true;
+    })().catch(() => false).finally(() => { automaticLogin = null; });
+  }
+  return automaticLogin;
+}
+
+async function fetchJSON(url, options) {
+  const protectedRequest = sessionEndpoints.has(url) && (url !== '/api/state' || options?.method === 'POST');
+  let generation = sessionGeneration;
+  let userId = currentUserId;
+  let response = await fetch(url, options);
+  if (protectedRequest && response.status === 401 && !options?.signal?.aborted) {
+    if (await recoverSession(generation, userId) && !logoutRequest && currentUserId
+      && (!userId || currentUserId === userId) && !options?.signal?.aborted) {
+      generation = sessionGeneration;
+      userId = currentUserId;
+      response = await fetch(url, options);
+    }
+    if (response.status === 401 && generation === sessionGeneration && !options?.signal?.aborted
+      && !logoutRequest && currentUserId === userId) {
+      currentRole = '';
+      currentUserId = '';
+      sessionGeneration++;
+      if (url !== '/api/session' || userId) {
+        const error = document.getElementById('loginError');
+        error.textContent = '登录已失效，请重新登录';
+        error.style.color = '#f87171';
+        error.classList.remove('hidden');
+      }
+      renderAll();
+    }
+  }
+  const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.error || `请求失败 (HTTP ${response.status})`);
   return data;
 }
@@ -1560,13 +1629,11 @@ async function doLogin(silent = false) {
     }
     return;
   }
-  let r;
+  let user;
   try {
-    r = await fetchJSON('/api/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone, password }), signal: AbortSignal.timeout(10000)
-    });
-    if (!r.ok) throw new Error(r.error || '登录失败');
+    await logoutRequest;
+    await automaticLogin;
+    user = await requestLogin(phone, password);
     if (!db) acceptState(await fetchJSON('/api/state', { signal: AbortSignal.timeout(10000) }));
   } catch (err) {
     errEl.textContent = err.message;
@@ -1575,9 +1642,9 @@ async function doLogin(silent = false) {
     return;
   }
   errEl.classList.add('hidden');
-  currentRole = r.user.name;
-  currentUserId = r.user.id;
-  if (r.user.perms?.all || r.user.perms?.manage) {
+  useSession(user);
+  sessionGeneration++;
+  if (user.perms?.all || user.perms?.manage) {
     window.reelDesktop?.syncAdminsCache?.([{ phone, password, name: currentRole }]);
   }
   localStorage.setItem('reelsync_role', currentRole);
@@ -1613,7 +1680,11 @@ document.getElementById('btnConfirmRegister').onclick = async () => {
   msgEl.classList.remove('hidden');
 };
 document.getElementById('btnLogout').onclick = () => {
-  void fetch('/api/logout', { method: 'POST' }).catch(() => {});
+  sessionGeneration++;
+  logoutRequest ??= Promise.resolve(automaticLogin)
+    .then(() => fetch('/api/logout', { method: 'POST', signal: AbortSignal.timeout(5000) }))
+    .catch(() => {})
+    .finally(() => { logoutRequest = null; });
 
   closeDrawer();
   activePage = 'main';
@@ -1665,23 +1736,20 @@ async function restoreLogin() {
     const query = new URLSearchParams(location.search);
     const legacy = { phone: query.get('autophone'), password: query.get('autopwd') };
     if (legacy.phone && legacy.password) history.replaceState({}, '', '/');
-    const stored = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
-    const saved = await window.reelDesktop?.getRememberedLogin?.() || stored;
     if (!IS_OFFLINE && !auto && !legacy.phone) {
       const session = await fetchJSON('/api/session').catch(() => null);
-      if (session?.user) {
-        currentUserId = session.user.id;
-        currentRole = session.user.name;
+      if (session?.user && !logoutRequest) {
+        useSession(session.user);
         renderAll();
-        return;
       }
+      return;
     }
-    const credentials = auto || (legacy.phone && legacy.password ? legacy : saved);
+    const credentials = auto || (legacy.phone && legacy.password ? legacy : await rememberedLogin());
     if (!credentials?.phone || !credentials?.password) return;
     document.getElementById('loginPhone').value = credentials.phone;
     document.getElementById('loginPassword').value = credentials.password;
     if (auto) document.getElementById('chkRememberPwd').checked = auto.remember !== false;
-    if (!IS_OFFLINE && (auto || legacy.phone || saved?.autoLogin)) await doLogin(true);
+    if (!IS_OFFLINE && (auto || legacy.phone)) await doLogin(true);
   } catch (err) { console.warn(err.message); }
 }
 
