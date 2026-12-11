@@ -114,7 +114,7 @@
           <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:6px;">
             <input id="manualShotId" type="text" placeholder="镜头号如 001" class="mono" style="width:110px;height:30px;padding:4px 8px;" />
             <button id="btnManualAddShot" class="btn-primary" style="height:30px;padding:0 12px;">+ 新建</button>
-            <button id="btnOpenStartScreening" type="button" style="height:30px;padding:0 12px;">一键切换审片</button>
+            <button id="btnOpenAdvanceStage" type="button" style="height:30px;padding:0 12px;">一键审片</button>
           </div>
         </div>
       </div>
@@ -318,14 +318,14 @@
     </div>
   </aside>
 
-  <dialog id="startScreeningDialog" class="card screening-dialog" aria-labelledby="screeningTitle">
-    <form id="startScreeningForm">
-      <strong id="screeningTitle">一键切换审片</strong>
-      <p id="screeningScope"></p>
-      <label><input id="onlyApprovedScreening" type="checkbox" checked /> 没通过的镜头不切换</label>
-      <div class="screening-dialog-actions">
-        <button id="btnCancelStartScreening" type="button">取消</button>
-        <button id="btnConfirmStartScreening" type="submit" class="btn-primary">确认切换</button>
+  <dialog id="advanceStageDialog" class="card advance-stage-dialog" aria-labelledby="advanceStageTitle">
+    <form id="advanceStageForm">
+      <strong id="advanceStageTitle">一键审片</strong>
+      <p id="advanceStageScope"></p>
+      <label><input id="onlyApprovedStage" type="checkbox" checked /> 没通过的镜头不切换</label>
+      <div class="advance-stage-dialog-actions">
+        <button id="btnCancelAdvanceStage" type="button">取消</button>
+        <button id="btnConfirmAdvanceStage" type="submit" class="btn-primary">确认推进</button>
       </div>
     </form>
   </dialog>

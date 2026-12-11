@@ -2,7 +2,7 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
-const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage } = ReelStatus;
+const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
 
 let db = null;
 let currentRole = '';
@@ -24,8 +24,6 @@ let submitting = false;
 let lyFrame = 1, lyPlaying = false, lyTimer = null;
 let selCol = null, selShots = new Set(), isDraggingSel = false, dragAnchorIdx = -1, internalClip = [];
 let ctxTargetShots = [];
-
-const STAGES = [{ key: 'draft', label: '初稿' }, { key: 'screening', label: '审片' }, { key: 'director', label: '导审' }];
 
 // ==================== 1. 北京时间（UTC+8） ====================
 function getBJ() { const n = new Date(); return new Date(n.getTime() + n.getTimezoneOffset() * 60000 + 8 * 3600000); }
@@ -66,7 +64,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/session', '/api/state', '/api/upload', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/start-screening'
+  '/api/session', '/api/state', '/api/upload', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -313,19 +311,12 @@ function latestReviewComment(cell) {
   return text;
 }
 function getReviewer(tk) { return tk === 'image' ? '图片组长' : '视频组长'; }
-function isStageDone(shot, sk) { return shot.stages[sk].image.status === 'approved' && shot.stages[sk].video.status === 'approved'; }
 function getActiveStageKey(shot) {
-  for (const { key } of STAGES) {
-    if (key === 'draft' && shot.screeningForced) continue;
-    if (!hasReviewStageStarted(shot, key)) break;
-    if (!isStageDone(shot, key)) return key;
-  }
-  const latest = STAGES.findLast(({ key }) => hasReviewStageStarted(shot, key)).key;
-  return latest === 'director' ? 'done' : latest;
+  return STAGES.findLast(({ key }) => hasReviewStageStarted(shot, key))?.key || 'draft';
 }
 function getNextStage(shot, key) {
   const next = STAGES[STAGES.findIndex(stage => stage.key === key) + 1];
-  if (next && isStageDone(shot, key) && !hasReviewStageStarted(shot, next.key)) return next;
+  if (next && next.key !== 'done' && isStageDone(shot, key) && !hasReviewStageStarted(shot, next.key)) return next;
 }
 function canAdvanceStage() {
   return isAdmin() || canReviewTrack('image') || canReviewTrack('video');
@@ -545,18 +536,29 @@ function getDisplayedStage(shot) {
 function getVisibleShots() {
   return getStageShots().filter(matchesShotFilters);
 }
+window.toggleReviewPreview = event => {
+  event.stopPropagation();
+  const button = event.currentTarget;
+  const expanded = button.getAttribute('aria-expanded') !== 'true';
+  button.setAttribute('aria-expanded', expanded);
+  button.textContent = expanded ? '收起意见' : '展开意见';
+  button.closest('[data-review-preview]').querySelector('.comment-box').hidden = !expanded;
+};
+
 function renderMasterTable() {
   updateFilterBadges();
   const tbody = document.getElementById('masterTableBody');
   const admin = isAdmin();
   const stageCls = { draft: 'b-blue', screening: 'b-amber', director: 'b-purple', done: 'b-green' };
 
+  const expandedComments = new Set([...tbody.querySelectorAll('[data-review-preview] button[aria-expanded="true"]')]
+    .map(button => button.closest('[data-review-preview]').dataset.reviewPreview));
   const list = getVisibleShots();
   tbody.innerHTML = list.map(shot => {
     const ak = getDisplayedStage(shot);
     const done = ak === 'done' || isStageDone(shot, ak);
     const next = done && ak !== 'done' && getActiveStageKey(shot) === ak && getNextStage(shot, ak);
-    const stLabel = ak === 'done' ? '✅ 完成' : STAGES.find(x => x.key === ak).label;
+    const stLabel = STAGES.find(x => x.key === ak).label;
     const lyCls = shot.ly.animFixState === 'needs_fix' ? 'alert-red' : (shot.ly.animFixState === 'wait_img_reviewer' ? 'alert-amber' : '');
     const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">🔴 拍屏返修</span>' : (shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">🟠 待图审确认</span>' : '<span style="color:var(--muted);">正常</span>');
 
@@ -574,14 +576,21 @@ function renderMasterTable() {
       </div>` : ''}
     `;
 
-    const renderSub = (tk) => {
-      const stage = displayedReviewStage(shot);
-      const cell = shot.stages[stage][tk], meta = getStatusMeta(cell.status);
+    const renderSub = (track, stage = displayedReviewStage(shot), title = '') => {
+      const cell = getCell(shot, stage, track);
+      const status = statusCode(cell.status), meta = getStatusMeta(status);
       const comment = latestReviewComment(cell);
-      const stClick = (admin && tk === 'video') ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(stage)},'video')" title="点击切换状态" style="cursor:pointer;"` : '';
-      return `<div class="sub-card status-frame ${meta.cls}" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(tk)})">
-        <div class="review-status"><span class="badge ${meta.cls}" ${stClick}>${meta.label}${admin && tk === 'video' ? ' ▾' : ''}</span></div>
-        ${comment || cell.latestImages?.length ? `<div class="comment-box">${escapeHtml(comment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
+      const hasComment = Boolean(comment || cell.latestImages?.length);
+      const collapsible = hasComment && ['upscale_1080', 'pending_1080', 'approved'].includes(status);
+      const previewKey = JSON.stringify([shot.uid || shot.id, stage, track, status]);
+      const expanded = !collapsible || expandedComments.has(previewKey);
+      const picker = admin && track !== 'image';
+      const stClick = picker ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(track)})" title="点击切换状态" style="cursor:pointer;"` : '';
+      return `<div class="sub-card status-frame ${meta.cls}" ${collapsible ? `data-review-preview="${escapeHtml(previewKey)}"` : ''} onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(track)})">
+        <div class="review-status">${title}<span class="badge ${meta.cls}" ${stClick}>${meta.label}${picker ? ' ▾' : ''}</span>
+          ${collapsible ? `<button type="button" class="review-preview-toggle" aria-expanded="${expanded}" onclick="toggleReviewPreview(event)">${expanded ? '收起意见' : '展开意见'}</button>` : ''}
+        </div>
+        ${hasComment ? `<div class="comment-box" ${expanded ? '' : 'hidden'}>${escapeHtml(comment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
       </div>`;
     };
 
@@ -589,11 +598,7 @@ function renderMasterTable() {
       ? `<details class="status-frame ${getStatusMeta('approved').cls}" style="margin-bottom:6px;border-radius:6px;font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;">✨ 特效意见（${getStatusMeta('approved').label} · 点击展开/折叠）</summary><div onclick="openTaskDrawer(${inlineArg(shot.id)},'director','vfx')" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${escapeHtml(latestReviewComment(shot.vfx.director) || latestReviewComment(shot.vfx.draft) || `特效${getStatusMeta('approved').label}`)}${renderThumbStrip(shot.vfx.director.latestImages)}</div></details>` : '';
 
     const vidReviewCell = vfxInProg
-      ? (() => {
-          const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status);
-          const vstClick = admin ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')" title="点击切换状态" style="cursor:pointer;"` : '';
-          return `<div class="sub-card status-frame ${vm.cls}" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')"><div class="review-status"><span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}" ${vstClick}>${vm.label}${admin ? ' ▾' : ''}</span></div>${latestReviewComment(vc) || vc.latestImages?.length ? `<div class="comment-box">${escapeHtml(latestReviewComment(vc))}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
-        })()
+      ? renderSub('vfx', vfxAk, `<span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span>`)
       : `${collapsedVfx}${renderSub('video')}`;
 
     const imageRevisionNotice = shot.imageRevisionNotices?.[displayedReviewStage(shot)]
@@ -1796,31 +1801,53 @@ function manualAddShot() {
 }
 document.getElementById('btnManualAddShot')?.addEventListener('click', manualAddShot);
 document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') manualAddShot(); });
-const screeningDialog = document.getElementById('startScreeningDialog');
-const onlyApprovedScreening = document.getElementById('onlyApprovedScreening');
-document.getElementById('btnOpenStartScreening').onclick = () => {
-  if (!canAdvanceStage()) return;
+const advanceStageButton = document.getElementById('btnOpenAdvanceStage');
+const advanceStageDialog = document.getElementById('advanceStageDialog');
+const onlyApprovedStage = document.getElementById('onlyApprovedStage');
+
+function currentEpisodeStage() {
+  const shots = getEpShots();
+  return episodeStage || STAGES.findLast(({ key }) => shots.some(shot => hasReviewStageStarted(shot, key)))?.key || 'draft';
+}
+
+function nextEpisodeStage(from) {
+  return STAGES[STAGES.findIndex(({ key }) => key === from) + 1];
+}
+
+function renderAdvanceStageButton() {
+  const target = nextEpisodeStage(currentEpisodeStage());
+  advanceStageButton.classList.toggle('hidden', !target || !canAdvanceStage() || IS_OFFLINE);
+  if (target) advanceStageButton.textContent = `一键${target.label}`;
+}
+
+advanceStageButton.onclick = () => {
+  const from = currentEpisodeStage();
+  const target = nextEpisodeStage(from);
+  if (!canAdvanceStage() || !target) return;
   const episode = getActiveEpisode();
-  screeningDialog.dataset.episode = episode;
-  document.getElementById('screeningScope').textContent = `${episode} 共 ${getEpShots(episode).length} 个镜头。本操作将符合条件的镜头切换至审片，保留初稿记录与已开始的后续环节。`;
-  onlyApprovedScreening.checked = true;
-  screeningDialog.showModal();
+  advanceStageDialog.dataset.episode = episode;
+  advanceStageDialog.dataset.from = from;
+  document.getElementById('advanceStageTitle').textContent = `一键${target.label}`;
+  const sourceLabel = STAGES.find(({ key }) => key === from).label;
+  document.getElementById('advanceStageScope').textContent = `${episode} 将把符合条件的镜头从${sourceLabel}推进至${target.label}，并保留原环节的审核记录。`;
+  onlyApprovedStage.checked = true;
+  advanceStageDialog.showModal();
 };
-document.getElementById('btnCancelStartScreening').onclick = () => screeningDialog.close();
-document.getElementById('startScreeningForm').onsubmit = async event => {
+document.getElementById('btnCancelAdvanceStage').onclick = () => advanceStageDialog.close();
+document.getElementById('advanceStageForm').onsubmit = async event => {
   event.preventDefault();
   if (!canAdvanceStage()) return;
-  const button = document.getElementById('btnConfirmStartScreening');
-  const episode = screeningDialog.dataset.episode;
+  const button = document.getElementById('btnConfirmAdvanceStage');
+  const { episode, from } = advanceStageDialog.dataset;
   button.disabled = true;
   try {
-    const result = await writeReview('/api/reviews/start-screening', { episode, onlyApproved: onlyApprovedScreening.checked });
+    const result = await writeReview('/api/reviews/advance-stage', { episode, from, onlyApproved: onlyApprovedStage.checked });
     if (!result) return;
-    screeningDialog.close();
+    advanceStageDialog.close();
     showToast(result.feedback.title, result.feedback.body);
-    if (getActiveEpisode() === episode) {
+    if (result.changed && getActiveEpisode() === episode) {
       expandedEpisodes.add(episode);
-      switchEpisode(episode, 'screening');
+      switchEpisode(episode, nextEpisodeStage(from).key);
     }
   } finally {
     button.disabled = false;
@@ -1898,6 +1925,7 @@ function renderAll() {
   document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${getActiveEpisode()}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
   try {
     renderEpisodeSidebar();
+    renderAdvanceStageButton();
     renderDeadlines();
     renderMasterTable();
     renderTodoFloat();

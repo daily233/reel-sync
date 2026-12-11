@@ -1,4 +1,4 @@
-const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, isReviewStageApproved, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -487,6 +487,8 @@ app.post('/api/state', requireUser, (req, res) => {
     shot.uid = previous?.uid || randomUUID();
     if (previous?.screeningForced) shot.screeningForced = true;
     else delete shot.screeningForced;
+    if (previous?.finalized) shot.finalized = true;
+    else delete shot.finalized;
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
     seen.add(shot.uid);
     for (const [stage, track] of reviewCells) {
@@ -590,49 +592,64 @@ function batchReviewStatus(req, res, track) {
 app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
 app.post('/api/reviews/image-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
 
-app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req, res) => {
+function advanceEpisodeStage(req, res, from) {
   const actor = req.reelUser;
   if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.imgReview || actor.perms?.vidReview)) {
     return res.status(403).json({ ok: false, error: '无权切换审核环节' });
   }
   const { episode, onlyApproved } = req.body;
+  const sourceIndex = reviewStages.findIndex(stage => stage.key === from);
+  const laterStages = sourceIndex < 0 ? [] : reviewStages.slice(sourceIndex + 1);
+  const target = laterStages[0];
   const defaultEpisode = db.config.episode || 'EP401';
   const episodes = db.config.episodes?.length ? db.config.episodes : [defaultEpisode];
-  if (!episodes.includes(episode) || typeof onlyApproved !== 'boolean') {
-    return res.status(400).json({ ok: false, error: '请选择集数和切换范围' });
+  if (!episodes.includes(episode) || !target || typeof onlyApproved !== 'boolean') {
+    return res.status(400).json({ ok: false, error: '请选择集数、审核环节和切换范围' });
   }
-  let changed = 0, alreadyStarted = 0, notApproved = 0;
+
+  let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0;
   const time = nowTimeBJ();
   const shots = db.shots.map(shot => {
     if ((shot.episode || defaultEpisode) !== episode) return shot;
-    if (hasReviewStageStarted(shot, 'screening') || hasReviewStageStarted(shot, 'director')) {
+    if (laterStages.some(stage => hasReviewStageStarted(shot, stage.key))) {
       alreadyStarted++;
       return shot;
     }
-    const approved = shot.stages.draft.image.status === 'approved' && shot.stages.draft.video.status === 'approved';
+    if (!hasReviewStageStarted(shot, from)) {
+      notStarted++;
+      return shot;
+    }
+    const approved = isReviewStageApproved(shot, from);
     if (onlyApproved && !approved) {
       notApproved++;
       return shot;
     }
     const next = structuredClone(shot);
-    if (!approved) next.screeningForced = true;
-    prepareReviewStage(next, 'draft', 'screening', cell => {
-      const entry = {
-        id: randomUUID(), authorId: actor.id, time, user: actor.name,
-        action: '批量切换至审片', fromStatus: cell.status, toStatus: 'pending', images: []
-      };
-      entry.comment = historyStatusText(entry);
-      (cell.history ??= []).push(entry);
-      cell.status = 'pending';
-    });
+    if (from === 'draft' && !approved) next.screeningForced = true;
+    if (target.key === 'done') {
+      next.finalized = true;
+    } else {
+      prepareReviewStage(next, from, target.key, cell => {
+        const entry = {
+          id: randomUUID(), authorId: actor.id, time, user: actor.name,
+          action: `批量切换至${target.label}`, fromStatus: cell.status, toStatus: 'pending', images: []
+        };
+        entry.comment = historyStatusText(entry);
+        (cell.history ??= []).push(entry);
+        cell.status = 'pending';
+      });
+    }
     changed++;
     return next;
   });
-  const body = `${episode} 已切换 ${changed} 个，已进入审片或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个`;
-  const feedback = { title: '整集切换审片', body };
+  const body = `${episode} 已推进 ${changed} 个，已进入${target.label}或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个，尚未进入当前环节 ${notStarted} 个`;
+  const feedback = { title: `整集推进至${target.label}`, body };
   if (changed) commitState({ ...db, shots }, actor);
-  res.json({ ok: true, changed, alreadyStarted, notApproved, feedback, state: publicState() });
-});
+  res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, feedback, state: publicState() });
+}
+
+app.post('/api/reviews/advance-stage', requireUser, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, req.body.from));
+app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, 'draft'));
 
 app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) => {
   const { uid, stage, track, id, comment, images = undefined } = req.body;

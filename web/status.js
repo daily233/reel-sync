@@ -99,7 +99,20 @@
     }
   }
 
+  const reviewStages = [
+    { key: 'draft', label: '初稿' },
+    { key: 'screening', label: '审片' },
+    { key: 'director', label: '导审' },
+    { key: 'done', label: '出片' }
+  ];
+
+  function isReviewStageApproved(shot, stage) {
+    const cells = shot.stages?.[stage];
+    return cells?.image?.status === 'approved' && cells?.video?.status === 'approved';
+  }
+
   function hasReviewStageStarted(shot, stage) {
+    if (stage === 'done') return shot?.finalized === true;
     const cells = shot?.stages?.[stage];
     return Boolean(cells?.image && cells.video
       && (stage === 'draft' || cells.image.status !== 'locked' || cells.video.status !== 'locked'));
@@ -136,7 +149,7 @@
     return name || '未分配';
   }
 
-  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage };
+  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, isReviewStageApproved, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();
