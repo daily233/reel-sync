@@ -28,17 +28,20 @@ jobs:
           echo "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build Unified ReelSync (统一单端)
         run: |
           npm run build:win
           New-Item -ItemType Directory -Force -Path release_out
-          Copy-Item dist/*.exe release_out/
+          $installers = @(Get-ChildItem dist -Filter *.exe -File)
+          if ($installers.Count -eq 0) { throw 'No Windows installers were built' }
+          $installers | Copy-Item -Destination release_out/
 
       - name: Publish Release to private repo (daily233/reel-sync)
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           tag_name: v${{ steps.pkg.outputs.version }}
           name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 统一版)
           body: |
@@ -53,6 +56,7 @@ jobs:
         with:
           repository: daily233/reel-sync-releases
           token: ${{ secrets.RELEASE_TOKEN }}
+          fail_on_unmatched_files: true
           tag_name: v${{ steps.pkg.outputs.version }}
           name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 统一版)
           body: |

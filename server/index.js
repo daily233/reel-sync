@@ -3,13 +3,17 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { randomUUID } = require('crypto');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3456;
+let port = Number(process.env.PORT || 3456);
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|tiff?|ico|heic|heif|tga|exr|psd)$/i;
+const VIDEO_EXT = /\.(mp4|mov|mkv|avi|webm|m4v|mpg|mpeg|wmv|mxf|flv|3gp)$/i;
 const DATA_DIR = process.env.REELSYNC_DATA_DIR || path.join(__dirname, 'data');
 const COMMENT_IMG_DIR = path.join(DATA_DIR, 'comment_images');
 const DB_FILE = path.join(DATA_DIR, 'reelsync.json');
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(COMMENT_IMG_DIR, { recursive: true });
@@ -59,6 +63,7 @@ function createEmptyVfx() {
 
 function defaultState() {
   return {
+    _rev: 0,
     config: {
       episode: 'EP401',
       episodes: ['EP401'],
@@ -83,24 +88,55 @@ function defaultState() {
   };
 }
 
+const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
+function validState(state) {
+  return isRecord(state) && isRecord(state.config) && isRecord(state.deadlines)
+    && isRecord(state.reviewers) && Array.isArray(state.users) && state.users.every(isRecord)
+    && Array.isArray(state.shots) && state.shots.every(shot => isRecord(shot) && typeof shot.id === 'string');
+}
+
 let db = defaultState();
+const builtinAdmin = db.users[0];
 if (fs.existsSync(DB_FILE)) {
-  try {
-    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    if (!Array.isArray(db.users)) db.users = [];
-    if (!db.users.some(u => u.phone === '16606620702')) {
-      db.users.unshift({ id: 'u_admin', name: '管理员', phone: '16606620702', password: '456963', status: 'approved', perms: { all: true, imgMake: true, imgReview: true, vidMake: true, vidReview: true, manage: true } });
-      saveDB();
-    }
-  } catch (e) {
-    console.error('Failed to read DB_FILE, using default state:', e.message);
+  const saved = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  if (!isRecord(saved)) throw new Error('Invalid ReelSync database');
+  if (!Array.isArray(saved.users)) saved.users = [];
+  const loaded = { ...db, ...saved };
+  if (!validState(loaded)) throw new Error('Invalid ReelSync database');
+  db = loaded;
+  db.shots = db.shots.map(shot => shot.episode ? shot : { ...shot, episode: db.config.episode || 'EP401' });
+  if (!db.users.some(u => u.id === builtinAdmin.id || u.phone === builtinAdmin.phone)) {
+    saveDB({ ...db, users: [builtinAdmin, ...db.users] });
   }
 }
 
-function saveDB() {
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmp, DB_FILE);
+function saveDB(next) {
+  const tmp = DB_FILE + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmp, DB_FILE);
+    db = next;
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function commitState(next) {
+  saveDB({ ...next, _rev: (db._rev || 0) + 1 });
+  broadcast('state:sync', db);
+}
+
+function safeSegment(value) {
+  return typeof value === 'string' && Boolean(value.trim())
+    && value !== '.' && value !== '..' && !/[\\/:"<>|?*\x00-\x1f]/.test(value)
+    && !/[. ]$/.test(value)
+    && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
+}
+
+function insideDirectory(root, file) {
+  const relative = path.relative(root, file);
+  return Boolean(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
 }
 
 // ==================== 3. 共享盘不分大小写目录识别 ====================
@@ -109,7 +145,7 @@ function cleanWinPath(p) {
     .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
     .trim()
     .replace(/^["']+|["']+$/g, '')
-    .replace(/[\\/]+$/, '');
+    .replace(/[\\/]+$/, (suffix, offset, value) => offset <= path.parse(value).root.length ? suffix[0] : '');
 }
 function normEpName(s) {
   return String(s || '').trim().toLowerCase().replace(/^ep0*/i, 'ep').replace(/^0+/, '');
@@ -148,23 +184,48 @@ app.use(express.static(path.join(__dirname, '..', 'web'), {
   lastModified: false,
   setHeaders: (res) => res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
 }));
-app.use('/comment-images', express.static(COMMENT_IMG_DIR));
+app.use('/comment-images', express.static(COMMENT_IMG_DIR, { setHeaders: res => res.setHeader('X-Content-Type-Options', 'nosniff') }));
 
-const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 * 1024 } });
+const uploadDisk = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      try { fs.mkdirSync(UPLOAD_DIR, { recursive: true }); } catch (err) { return cb(err); }
+      cb(null, UPLOAD_DIR);
+    },
+    filename: (_req, _file, cb) => cb(null, randomUUID())
+  }),
+  limits: { fileSize: 1024 * 1024 * 1024, fields: 12, files: 50 }
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
+wss.on('error', err => { if (server.listening) console.error('WebSocket server error:', err.message); });
 
 function broadcast(type, payload) {
   const msg = JSON.stringify({ type, payload });
+  const size = Buffer.byteLength(msg);
   wss.clients.forEach(c => {
-    if (c.readyState === 1) c.send(msg);
+    if (c.readyState !== 1) return;
+    if (c.bufferedAmount > 0 && c.bufferedAmount + size > 64 * 1024 * 1024) c.terminate();
+    else c.send(msg);
   });
 }
 
 wss.on('connection', (ws) => {
+  ws.on('error', () => ws.terminate());
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
   ws.send(JSON.stringify({ type: 'state:sync', payload: db }));
 });
+
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) ws.terminate();
+    else { ws.isAlive = false; ws.ping(); }
+  }
+}, 30000);
+heartbeat.unref();
+wss.on('close', () => clearInterval(heartbeat));
 
 // 获取全量状态
 app.get('/api/state', (_req, res) => res.json(db));
@@ -178,11 +239,11 @@ function mergeHistory(oldHist = [], newHist = []) {
   });
   return out;
 }
-function mergeCell(oldCell, newCell, canReview) {
+function mergeCell(oldCell, newCell, versioned) {
   if (!oldCell) return newCell;
   if (!newCell) return oldCell;
-  const merged = { ...newCell, history: mergeHistory(oldCell.history, newCell.history) };
-  if (!canReview && (newCell.status === 'approved' || newCell.status === 'rework') && oldCell.status !== newCell.status) {
+  const merged = { ...newCell, history: versioned ? newCell.history : mergeHistory(oldCell.history, newCell.history) };
+  if ((newCell.status === 'approved' || newCell.status === 'rework') && oldCell.status !== newCell.status) {
     merged.status = oldCell.status;
   }
   return merged;
@@ -191,7 +252,13 @@ function mergeCell(oldCell, newCell, canReview) {
 // 同步状态（服务端权限校验 + 并发安全合并 + 评论防覆盖）
 app.post('/api/state', (req, res) => {
   const { nextState, notify, actor, baseRev } = req.body || {};
-  if (!nextState) return res.status(400).json({ error: 'Missing nextState' });
+  if (!validState(nextState)) return res.status(400).json({ ok: false, error: '状态数据无效' });
+  if (baseRev != null && (!Number.isSafeInteger(baseRev) || baseRev < 0)) {
+    return res.status(400).json({ ok: false, error: '状态版本号无效' });
+  }
+  if (typeof baseRev === 'number' && baseRev !== (db._rev || 0)) {
+    return res.status(409).json({ ok: false, error: '主机状态已更新，请重新提交本次操作' });
+  }
 
   const actorUser = (db.users || []).find(u => u.name === actor && u.status !== 'pending');
   const isAll = Boolean(actorUser?.perms?.all);
@@ -200,7 +267,6 @@ app.post('/api/state', (req, res) => {
   const canVidRev = Boolean(isAll || actorUser?.perms?.vidReview);
   const isLeaderOrAdmin = canManage || canImgRev || canVidRev;
 
-  const isStale = typeof baseRev === 'number' && typeof db._rev === 'number' && baseRev < db._rev;
   const defEp = db.config?.episode || 'EP401';
   const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
 
@@ -209,94 +275,89 @@ app.post('/api/state', (req, res) => {
     nextState.config = db.config;
     nextState.deadlines = db.deadlines;
     nextState.users = db.users;
-    const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
+    nextState.reviewers = db.reviewers;
     const newMap = new Map((nextState.shots || []).map(s => [shotKey(s), s]));
     nextState.shots = (db.shots || []).map(oldShot => {
       const ns = newMap.get(shotKey(oldShot));
       if (!ns) return oldShot;
-      const merged = { ...oldShot };
+      const merged = structuredClone(oldShot);
       // 普通组员仅允许更新分配给自己的轨道
       if (oldShot.imgAssignee === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image, false);
+          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image, baseRev != null);
         });
       }
       if (oldShot.vidAssignee === actor) {
         ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video, false);
+          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video, baseRev != null);
         });
       }
-      if (oldShot.hasVfx && (oldShot.vfxAssignee === actor || oldShot.vidAssignee === actor)) {
+      if (oldShot.hasVfx && (oldShot.vfxAssignee || oldShot.vidAssignee) === actor) {
         ['draft', 'director'].forEach(sk => {
-          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk], false);
+          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk], baseRev != null);
         });
       }
       return merged;
     });
-  } else {
-    // 2. 并发安全合并：保留服务端已有的待审批注册用户 & 合并历史评论防覆盖
+  } else if (baseRev == null) {
+    // 2. 旧客户端未提供版本时保留服务端待审批用户与历史评论
     const serverPending = (db.users || []).filter(u => u.status === 'pending');
-    if (Array.isArray(nextState.users)) {
-      serverPending.forEach(pu => {
-        if (!nextState.users.some(u => u.id === pu.id || u.phone === pu.phone)) nextState.users.push(pu);
+    serverPending.forEach(pu => {
+      if (!nextState.users.some(u => u.id === pu.id || u.phone === pu.phone)) nextState.users.push(pu);
+    });
+    const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
+    (nextState.shots || []).forEach(ns => {
+      const os = oldMap.get(shotKey(ns));
+      if (!os) return;
+      ['draft', 'screening', 'director'].forEach(sk => {
+        if (os.stages?.[sk]?.image && ns.stages?.[sk]?.image) {
+          ns.stages[sk].image.history = mergeHistory(os.stages[sk].image.history, ns.stages[sk].image.history);
+        }
+        if (os.stages?.[sk]?.video && ns.stages?.[sk]?.video) {
+          ns.stages[sk].video.history = mergeHistory(os.stages[sk].video.history, ns.stages[sk].video.history);
+        }
       });
-    }
-    if (isStale) {
-      const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
-      (nextState.shots || []).forEach(ns => {
-        const os = oldMap.get(shotKey(ns));
-        if (!os) return;
-        ['draft', 'screening', 'director'].forEach(sk => {
-          if (os.stages?.[sk]?.image && ns.stages?.[sk]?.image) {
-            ns.stages[sk].image.history = mergeHistory(os.stages[sk].image.history, ns.stages[sk].image.history);
-          }
-          if (os.stages?.[sk]?.video && ns.stages?.[sk]?.video) {
-            ns.stages[sk].video.history = mergeHistory(os.stages[sk].video.history, ns.stages[sk].video.history);
-          }
-        });
-        ['draft', 'director'].forEach(sk => {
-          if (os.vfx?.[sk] && ns.vfx?.[sk]) {
-            ns.vfx[sk].history = mergeHistory(os.vfx[sk].history, ns.vfx[sk].history);
-          }
-        });
+      ['draft', 'director'].forEach(sk => {
+        if (os.vfx?.[sk] && ns.vfx?.[sk]) {
+          ns.vfx[sk].history = mergeHistory(os.vfx[sk].history, ns.vfx[sk].history);
+        }
       });
-    }
+    });
   }
 
-  nextState._rev = (db._rev || 0) + 1;
-  db = nextState;
-  saveDB();
-  broadcast('state:sync', db);
+  nextState.shots = nextState.shots.map(shot => shot.episode ? shot : { ...shot, episode: defEp });
+  commitState(nextState);
   if (notify) broadcast('notify', notify);
-  res.json({ ok: true });
+  res.json({ ok: true, rev: db._rev });
 });
 
 // 扫描视频总目录下的所有集数（及不分大小写检测 MP4 / FIX）
 app.post('/api/paths/scan-episodes', (req, res) => {
-  const videoRoot = req.body?.videoRoot || db.config.videoRoot;
-  db.config.videoRoot = videoRoot;
-  if (!fs.existsSync(videoRoot)) {
-    saveDB();
-    return res.json({ ok: true, exists: false, episodes: db.config.episodes, message: `目录不存在（当前演示模式）：${videoRoot}` });
+  const videoRoot = cleanWinPath(req.body?.videoRoot || db.config.videoRoot);
+  const config = { ...db.config, videoRoot };
+  if (!videoRoot || !fs.existsSync(videoRoot)) {
+    commitState({ ...db, config });
+    return res.json({ ok: true, exists: false, episodes: config.episodes, message: `目录不存在（当前演示模式）：${videoRoot}` });
   }
   const dirs = fs.readdirSync(videoRoot, { withFileTypes: true })
     .filter(d => d.isDirectory())
     .map(d => d.name)
     .sort();
   if (dirs.length) {
-    db.config.episodes = dirs;
-    if (!dirs.includes(db.config.episode)) db.config.episode = dirs[0];
+    // 给旧数据补齐所属集数，再修改默认集数。
+    config.episodes = dirs;
+    if (!dirs.includes(config.episode)) config.episode = dirs[0];
   }
-  saveDB();
-  broadcast('state:sync', db);
-  res.json({ ok: true, exists: true, episodes: db.config.episodes });
+  const shots = db.shots.map(shot => shot.episode ? shot : { ...shot, episode: db.config.episode });
+  commitState({ ...db, config, shots });
+  res.json({ ok: true, exists: true, episodes: config.episodes });
 });
 
 // 一键同步当前集数的 LY 拍屏序列帧文件夹
 app.post('/api/ly/sync', (req, res) => {
   const lyRoot = cleanWinPath(req.body?.lyRoot || db.config.lyRoot);
   const ep = String(req.body?.episode || db.config.episode || '').trim();
-  db.config.lyRoot = lyRoot;
+  if (!safeSegment(ep)) return res.status(400).json({ ok: false, error: '集数目录名无效' });
   if (!lyRoot || !fs.existsSync(lyRoot)) {
     let errCode = '';
     try { fs.statSync(lyRoot); } catch (e) { errCode = e.code || e.message; }
@@ -312,35 +373,46 @@ app.post('/api/ly/sync', (req, res) => {
     return res.json({ ok: true, synced: 0, message: `未找到集数目录 ${epDir}${hint}` });
   }
   const mrDir = findSubdirCaseInsensitive(epDir, 'MovieRenders');
-  const scanDir = fs.existsSync(mrDir) ? mrDir : epDir;
+  const scanDir = fs.existsSync(mrDir) && fs.statSync(mrDir).isDirectory() ? mrDir : epDir;
   const shotDirs = fs.readdirSync(scanDir, { withFileTypes: true }).filter(d => d.isDirectory());
   let synced = 0;
   const emptyDirs = [];
   const defEp = db.config.episode || ep;
-  const epShots = db.shots.filter(s => (s.episode || defEp) === ep);
-  shotDirs.forEach(d => {
-    const folderLow = d.name.toLowerCase();
-    const shot = epShots.find(s => {
-      const idLow = s.id.toLowerCase();
-      return idLow === folderLow || idLow.endsWith('_' + folderLow) || idLow.endsWith(folderLow) || folderLow.endsWith('_' + idLow);
+  const shots = db.shots.map(shot => (shot.episode || defEp) === ep ? { ...shot, ly: { ...shot.ly } } : shot);
+  const epShots = shots.filter(s => (s.episode || defEp) === ep);
+  const matchesByShot = new Map();
+  for (const dir of shotDirs) {
+    const folder = dir.name.toLowerCase();
+    const exact = epShots.filter(shot => shot.id.toLowerCase() === folder);
+    const suffix = epShots.filter(shot => {
+      const id = shot.id.toLowerCase();
+      return id.endsWith('_' + folder) || folder.endsWith('_' + id);
     });
-    if (!shot) return;
-    const fullDir = path.join(scanDir, d.name);
-    const frames = fs.readdirSync(fullDir)
-      .filter(f => /.(png|jpg|jpeg|webp)$/i.test(f))
+    const legacy = epShots.filter(shot => shot.id.toLowerCase().endsWith(folder));
+    const [matches, rank] = exact.length ? [exact, 3] : suffix.length ? [suffix, 2] : [legacy, 1];
+    if (matches.length !== 1) continue;
+    const shot = matches[0];
+    const current = matchesByShot.get(shot);
+    if (!current || rank > current.rank) matchesByShot.set(shot, { dir, rank });
+    else if (rank === current.rank) current.dir = null;
+  }
+  for (const [shot, { dir }] of matchesByShot) {
+    if (!dir) continue;
+    const fullDir = path.join(scanDir, dir.name);
+    const frames = fs.readdirSync(fullDir, { withFileTypes: true })
+      .filter(f => f.isFile() && /\.(png|jpg|jpeg|webp)$/i.test(f.name))
+      .map(f => f.name)
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
       .map(f => path.join(fullDir, f));
-    const relFolder = fs.existsSync(mrDir) ? path.join(ep, path.basename(mrDir), d.name) : path.join(ep, d.name);
+    const relFolder = path.relative(lyRoot, fullDir);
     shot.episode = ep;
     shot.ly.folder = relFolder;
     shot.ly.frames = frames;
     shot.ly.totalFrames = frames.length;
     if (frames.length > 0) synced++;
     else emptyDirs.push(shot.id);
-  });
-  db._rev = (db._rev || 0) + 1;
-  saveDB();
-  broadcast('state:sync', db);
+  }
+  commitState({ ...db, config: { ...db.config, lyRoot }, shots });
   const msg = emptyDirs.length
     ? `已匹配更新 ${synced} 个已有镜头（有帧）；${emptyDirs.length} 个空目录待出帧`
     : `已匹配更新 ${synced} 个已有镜头序列帧（不新建镜头）`;
@@ -348,24 +420,95 @@ app.post('/api/ly/sync', (req, res) => {
 });
 
 // 上传图片/视频到共享盘
-app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
-  const { shotId, stageKey, trackKey, episode, nextVersion } = req.body;
-  const ep = String(episode || db.config.episode || '').trim();
-  const defEp = db.config.episode || 'EP401';
-  const shot = db.shots.find(s => s.id === shotId && (s.episode || defEp) === ep) || db.shots.find(s => s.id === shotId);
-  if (!shot) return res.status(404).json({ ok: false, error: 'Shot not found' });
+function archivePath(root, relative) {
+  if (!root) throw new Error('未配置共享盘目录');
+  const base = path.resolve(root);
+  const target = path.resolve(base, relative);
+  if (!insideDirectory(base, target)) throw new Error('归档路径超出共享盘目录');
+  // 路径可以尚未创建，但已存在的子路径不能通过链接离开根目录。
+  if (fs.existsSync(base)) {
+    const realBase = fs.realpathSync(base);
+    for (let current = target; current !== base; current = path.dirname(current)) {
+      if (fs.existsSync(current) && !insideDirectory(realBase, fs.realpathSync(current))) {
+        throw new Error('归档路径超出共享盘目录');
+      }
+    }
+  }
+  return target;
+}
 
-  const targetDir = buildArchiveDir(shot, stageKey, trackKey, ep);
+function removeTemp(file) {
+  try { fs.rmSync(file, { force: true }); } catch (err) { console.warn('Temporary file cleanup failed:', err.message); }
+}
+
+// 保留以前的文件，整批写入成功后再删除回滚副本。
+function replaceFiles(replacements, stamp) {
+  const changed = [];
+  let committed = false;
+  try {
+    for (const { partPath, fullPath } of replacements) {
+      let backup = null;
+      if (fs.existsSync(fullPath)) {
+        backup = fullPath + '.bak_' + stamp;
+        fs.copyFileSync(fullPath, backup, fs.constants.COPYFILE_EXCL);
+      }
+      changed.push({ fullPath, backup });
+      fs.renameSync(partPath, fullPath);
+    }
+    committed = true;
+  } finally {
+    for (const { fullPath, backup } of changed.reverse()) {
+      if (committed) {
+        if (backup) removeTemp(backup);
+      } else {
+        try {
+          if (backup) fs.renameSync(backup, fullPath);
+          else removeTemp(fullPath);
+        } catch (err) { console.error('Archive rollback failed:', err.message); }
+      }
+    }
+  }
+}
+
+app.post('/api/upload', uploadDisk.array('files', 50), (req, res) => {
   const uploaded = req.files || [];
-  const savedFiles = [];
-  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const partFiles = [];
-  const histRoot = cleanWinPath(db.config.historyRoot || '');
-  const verNum = Number(nextVersion) || 1;
-  let baselineRecord = null;
-  let historyFiles = [];
+  const replacements = [];
+  const stamp = randomUUID();
+  let targetDir = '';
+  function stageFile(fullPath, write) {
+    const partPath = fullPath + '.part_' + stamp;
+    partFiles.push(partPath);
+    write(partPath);
+    replacements.push({ partPath, fullPath });
+  }
 
   try {
+    const { shotId, stageKey, trackKey, episode, nextVersion } = req.body || {};
+    const defEp = db.config.episode || 'EP401';
+    const ep = String(episode || defEp).trim();
+    const shot = db.shots.find(s => s.id === shotId && (s.episode || defEp) === ep);
+    if (!shot) return res.status(404).json({ ok: false, error: 'Shot not found' });
+    const image = trackKey === 'image';
+    const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
+    const validStage = ['draft', 'director'].includes(stageKey) || (stageKey === 'screening' && trackKey !== 'vfx');
+    if (!validTrack || !validStage || !safeSegment(ep) || !safeSegment(shot.id)
+        || (image && !safeSegment(shot.imgAssignee || '未分配')) || !uploaded.length || (!image && uploaded.length > 1)) {
+      return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
+    }
+    const extPattern = image ? IMAGE_EXT : VIDEO_EXT;
+    if (uploaded.some(file => path.extname(file.originalname) && !extPattern.test(file.originalname))) {
+      return res.status(400).json({ ok: false, error: '不支持的媒体文件类型' });
+    }
+    const root = cleanWinPath(image ? db.config.imageRoot : db.config.videoRoot);
+    targetDir = archivePath(root, path.relative(path.resolve(root), path.resolve(buildArchiveDir(shot, stageKey, trackKey, ep))));
+    const histRoot = cleanWinPath(db.config.historyRoot || '');
+    const verNum = Number(nextVersion ?? 1);
+    if (!Number.isSafeInteger(verNum) || verNum < 1) {
+      return res.status(400).json({ ok: false, error: '上传版本号无效' });
+    }
+    let baselineRecord = null;
+    let historyFiles = [];
     fs.mkdirSync(targetDir, { recursive: true });
 
     // 1. 首次覆盖基线捕获：若启用了历史备份目录、当前尚无历史版、且共享盘已有旧文件，先归档为 V0 (导入基线)
@@ -377,79 +520,76 @@ app.post('/api/upload', uploadMem.array('files', 50), (req, res) => {
         return trackKey === 'image' ? (low.startsWith(`${prefix}_`) && /\.(png|jpg|jpeg|webp)$/i.test(low)) : (low.startsWith(`${prefix}.`) && /\.(mp4|mov|mkv|avi)$/i.test(low));
       }).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
       if (existing.length > 0) {
-        const baseDir = path.join(histRoot, ep, shot.id, `${stageKey}_${trackKey}`, 'V0_baseline');
+        const baseDir = archivePath(histRoot, path.join(ep, shot.id, `${stageKey}_${trackKey}`, 'V0_baseline'));
         fs.mkdirSync(baseDir, { recursive: true });
         const baseFiles = existing.map((fname, i) => {
           const dst = path.join(baseDir, fname);
-          fs.copyFileSync(path.join(targetDir, fname), dst);
+          const src = archivePath(targetDir, fname);
+          stageFile(archivePath(baseDir, fname), tmp => fs.copyFileSync(src, tmp));
           return { uid: `img_${i + 1}`, name: fname, path: dst, diskPath: dst, url: `/api/media?p=${encodeURIComponent(dst)}`, strokes: [] };
         });
-        fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify({ version: 0, label: 'V0 导入基线', files: baseFiles.map(x => x.name) }, null, 2), 'utf8');
+        stageFile(archivePath(baseDir, 'manifest.json'), tmp => fs.writeFileSync(tmp, JSON.stringify({ version: 0, label: 'V0 导入基线', files: baseFiles.map(x => x.name) }, null, 2)));
         baselineRecord = { version: 0, label: 'V0 导入基线', time: nowTimeBJ(), user: '系统基线', files: baseFiles };
       }
     }
 
-    // 2. 先写入 .part_ 临时文件，整批写完再替换正式文件
-    const staged = uploaded.map((f, idx) => {
-      const ext = (path.extname(f.originalname) || (trackKey === 'image' ? '.png' : '.mp4')).toLowerCase();
-      const finalName = trackKey === 'image' ? `${shot.id}_${idx + 1}${ext}` : `${shot.id}${ext}`;
-      const partPath = path.join(targetDir, `${finalName}.part_${stamp}`);
-      const fullPath = path.join(targetDir, finalName);
-      fs.writeFileSync(partPath, f.buffer);
-      partFiles.push(partPath);
-      return { uid: `img_${idx + 1}`, finalName, partPath, fullPath, buffer: f.buffer };
+    const savedFiles = uploaded.map((file, idx) => {
+      const ext = (path.extname(file.originalname) || (image ? '.png' : '.mp4')).toLowerCase();
+      const name = image ? `${shot.id}_${idx + 1}${ext}` : `${shot.id}${ext}`;
+      const fullPath = archivePath(targetDir, name);
+      stageFile(fullPath, tmp => fs.copyFileSync(file.path, tmp));
+      return { uid: `img_${idx + 1}`, name, path: fullPath, diskPath: fullPath, url: `/api/media?p=${encodeURIComponent(fullPath)}`, strokes: [] };
     });
 
-    // 3. 若配置了历史备份目录，先将整批文件归档到独立版本目录 V<n> + manifest.json
     if (histRoot) {
-      const verDir = path.join(histRoot, ep, shot.id, `${stageKey}_${trackKey}`, `V${verNum}`);
+      const verDir = archivePath(histRoot, path.join(ep, shot.id, `${stageKey}_${trackKey}`, `V${verNum}`));
       fs.mkdirSync(verDir, { recursive: true });
-      historyFiles = staged.map(item => {
-        const hPath = path.join(verDir, item.finalName);
-        fs.writeFileSync(hPath, item.buffer);
-        return { uid: item.uid, name: item.finalName, path: hPath, diskPath: hPath, url: `/api/media?p=${encodeURIComponent(hPath)}`, strokes: [] };
+      historyFiles = savedFiles.map((item, idx) => {
+        const hPath = archivePath(verDir, item.name);
+        stageFile(hPath, tmp => fs.copyFileSync(uploaded[idx].path, tmp));
+        return { ...item, path: hPath, diskPath: hPath, url: `/api/media?p=${encodeURIComponent(hPath)}` };
       });
-      fs.writeFileSync(path.join(verDir, 'manifest.json'), JSON.stringify({ version: verNum, label: `V${verNum}`, time: nowTimeBJ(), files: historyFiles.map(x => x.name) }, null, 2), 'utf8');
+      stageFile(archivePath(verDir, 'manifest.json'), tmp => fs.writeFileSync(tmp, JSON.stringify({
+        version: verNum, label: `V${verNum}`, time: nowTimeBJ(), files: historyFiles.map(x => x.name)
+      }, null, 2)));
     }
 
-    // 4. 替换共享盘正式文件
-    for (const item of staged) {
-      try {
-        fs.renameSync(item.partPath, item.fullPath);
-      } catch {
-        fs.copyFileSync(item.partPath, item.fullPath);
-        try { fs.unlinkSync(item.partPath); } catch {}
-      }
-      savedFiles.push({
-        uid: item.uid,
-        name: item.finalName,
-        path: item.fullPath,
-        diskPath: item.fullPath,
-        url: `/api/media?p=${encodeURIComponent(item.fullPath)}`,
-        strokes: []
-      });
-    }
+    replaceFiles(replacements, stamp);
     res.json({ ok: true, targetDir, files: savedFiles, historyFiles: historyFiles.length ? historyFiles : savedFiles, baselineRecord });
   } catch (err) {
-    partFiles.forEach(p => { try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {} });
     res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });
+  } finally {
+    partFiles.forEach(removeTemp);
+    uploaded.forEach(file => removeTemp(file.path));
   }
 });
 
 // 上传审核评论参考图
-app.post('/api/comment-image', uploadMem.single('file'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No file' });
-  const ext = path.extname(req.file.originalname) || '.png';
-  const name = `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+const uploadComment = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4 } });
+app.post('/api/comment-image', uploadComment.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ ok: false, error: '请选择参考图' });
+  const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
+  if (!IMAGE_EXT.test(ext)) return res.status(400).json({ ok: false, error: '不支持的参考图类型' });
+  const name = `cmt_${randomUUID()}${ext}`;
   fs.writeFileSync(path.join(COMMENT_IMG_DIR, name), req.file.buffer);
   res.json({ ok: true, url: `/comment-images/${name}` });
 });
 
-// 读取本地共享盘媒体文件
+// 读取配置目录中的共享盘媒体
 app.get('/api/media', (req, res) => {
-  const p = req.query.p;
-  if (!p || !fs.existsSync(p)) return res.status(404).end();
-  res.sendFile(path.resolve(p));
+  const file = req.query.p;
+  if (typeof file !== 'string' || !(IMAGE_EXT.test(file) || VIDEO_EXT.test(file))) return res.status(404).end();
+  let realFile;
+  try {
+    realFile = fs.realpathSync(file);
+    if (!fs.statSync(realFile).isFile() || !(IMAGE_EXT.test(realFile) || VIDEO_EXT.test(realFile))) return res.status(404).end();
+  } catch { return res.status(404).end(); }
+  const roots = ['imageRoot', 'videoRoot', 'lyRoot', 'historyRoot'].map(key => cleanWinPath(db.config[key]));
+  if (!roots.some(root => {
+    try { return root && insideDirectory(fs.realpathSync(root), realFile); } catch { return false; }
+  })) return res.status(404).end();
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(realFile);
 });
 
 // 手机号 + 密码登录校验
@@ -469,22 +609,41 @@ app.post('/api/register', (req, res) => {
   if (!name || !phone || !password) return res.status(400).json({ ok: false, error: '请填写完整的姓名、手机号和密码' });
   if ((db.users || []).some(u => u.phone === phone)) return res.status(400).json({ ok: false, error: '该手机号已注册' });
   const newUser = {
-    id: 'u_' + Date.now(),
+    id: 'u_' + randomUUID(),
     name, phone, password,
     status: 'pending',
     perms: { all: false, imgMake: true, imgReview: false, vidMake: true, vidReview: false, manage: false }
   };
-  db.users.push(newUser);
-  saveDB();
-  broadcast('state:sync', db);
+  commitState({ ...db, users: [...db.users, newUser] });
   broadcast('notify', { title: '新成员注册申请', body: `${name}（${phone}）申请加入，请到「目录与权限」审批并分配权限` });
   res.json({ ok: true, message: '注册申请已提交，已实时推送给管理员审批！' });
 });
 
 // 检测 GitHub Releases 最新版本（支持私密仓库 Token 与 pre-release，无 Token 时直接提供跳转链接）
-app.get('/api/check-update', async (_req, res) => {
+function compareVersions(a, b) {
+  const pattern = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z.-]+))?(?:\+[0-9a-z.-]+)?$/i;
+  const left = pattern.exec(a), right = pattern.exec(b);
+  if (!left || !right) return 0;
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(left[i]) - Number(right[i]);
+    if (diff) return diff;
+  }
+  if (!left[4] || !right[4]) return Number(!left[4]) - Number(!right[4]);
+  const x = left[4].split('.'), y = right[4].split('.');
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue;
+    const nx = /^\d+$/.test(x[i]), ny = /^\d+$/.test(y[i]);
+    if (nx && ny) return Number(x[i]) - Number(y[i]);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x[i] > y[i] ? 1 : -1;
+  }
+  return x.length - y.length;
+}
+
+app.get('/api/check-update', async (req, res) => {
   const pkg = require(path.join(__dirname, '..', 'package.json'));
-  const currentVersion = pkg.version;
+  const clientVersion = req.query.currentVersion;
+  const currentVersion = typeof clientVersion === 'string' && /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$/i.test(clientVersion) ? clientVersion : pkg.version;
   const mode = (pkg.reelSyncMode || 'host').toLowerCase();
   let repo = 'daily233/reel-sync-releases', token = '';
   if (process.env.REELSYNC_CONFIG_PATH && fs.existsSync(process.env.REELSYNC_CONFIG_PATH)) {
@@ -492,17 +651,15 @@ app.get('/api/check-update', async (_req, res) => {
       const cfg = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));
       if (cfg.githubRepo === 'daily233/reel-sync') {
         cfg.githubRepo = 'daily233/reel-sync-releases';
-        try { fs.writeFileSync(process.env.REELSYNC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
       }
       if (cfg.githubRepo) repo = cfg.githubRepo;
       if (cfg.githubToken) token = cfg.githubToken;
     } catch {}
   }
-  const releasesUrl = `https://github.com/${repo}/releases`;
   try {
     const headers = { 'User-Agent': 'ReelSync-App', Accept: 'application/vnd.github+json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const resp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, { headers });
+    const resp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, { headers, signal: AbortSignal.timeout(10000) });
     if (!resp.ok) {
       return res.json({
         ok: false, error: true, currentVersion, hasUpdate: false,
@@ -512,11 +669,10 @@ app.get('/api/check-update', async (_req, res) => {
     const list = await resp.json();
     const latest = Array.isArray(list) ? list[0] : null;
     const latestTag = (latest?.tag_name || '').replace(/^v/i, '');
-    const hasUpdate = Boolean(latestTag && latestTag !== currentVersion);
+    const hasUpdate = compareVersions(latestTag, currentVersion) > 0;
     const assets = Array.isArray(latest?.assets) ? latest.assets : [];
     const matched =
-      assets.find(a => a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ||
-      assets.find(a => a.name.toLowerCase().endsWith('.exe'));
+      assets.find(a => typeof a.name === 'string' && /setup.*\.exe$/i.test(a.name));
     res.json({
       ok: true,
       currentVersion,
@@ -534,7 +690,17 @@ app.get('/api/check-update', async (_req, res) => {
 const dgram = require('dgram');
 
 app.get('/api/info', (_req, res) => {
-  res.json({ lanUrl: `http://${getLanIp()}:${PORT}`, port: PORT });
+  res.json({ lanUrl: `http://${getLanIp()}:${port}`, port });
+});
+
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof multer.MulterError || (err.status >= 400 && err.status < 500)) {
+    return res.status(err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400))
+      .json({ ok: false, error: err.message });
+  }
+  console.error(err);
+  res.status(500).json({ ok: false, error: '主机处理请求失败' });
 });
 
 function getLanIp() {
@@ -563,25 +729,58 @@ function getLanIp() {
   return candidates[0]?.address || '127.0.0.1';
 }
 
-server.listen(PORT, '0.0.0.0', () => {
-  const lanUrl = `http://${getLanIp()}:${PORT}`;
-  console.log(`\n========================================`);
-  console.log(`  ReelSync (镜联) 局域网服务端已启动！`);
-  console.log(`  本机访问: http://127.0.0.1:${PORT}`);
-  console.log(`  局域网地址: ${lanUrl}`);
-  console.log(`========================================\n`);
+function startDiscovery() {
+  const udp = dgram.createSocket('udp4');
+  let timer;
+  const close = () => {
+    clearInterval(timer);
+    server.off('close', close);
+    try { udp.close(); } catch {}
+  };
+  udp.on('error', err => { console.warn('UDP broadcast unavailable:', err.message); close(); });
+  server.once('close', close);
+  udp.bind(() => {
+    try { udp.setBroadcast(true); } catch (err) { console.warn(err.message); close(); return; }
+    const send = () => {
+      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: `http://${getLanIp()}:${port}` }));
+      udp.send(msg, 41234, '255.255.255.255', () => {});
+    };
+    send();
+    timer = setInterval(send, 1000);
+    timer.unref();
+  });
+}
 
-  // UDP 局域网广播（每 2 秒广播一次主控地址，供组员零配置自动发现）
-  try {
-    const udp = dgram.createSocket('udp4');
-    udp.bind(() => {
-      udp.setBroadcast(true);
-      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: lanUrl }));
-      setInterval(() => {
-        udp.send(msg, 0, msg.length, 41234, '255.255.255.255', () => {});
-      }, 2000);
-    });
-  } catch (e) {
-    console.warn('UDP broadcast unavailable:', e.message);
-  }
-});
+function startServer() {
+  return new Promise((resolve, reject) => {
+    const onError = err => { server.off('listening', onListen); reject(err); };
+    const onListen = () => {
+      server.off('error', onError);
+      port = server.address().port;
+      console.log(`ReelSync: http://127.0.0.1:${port} · http://${getLanIp()}:${port}`);
+      startDiscovery();
+      resolve(port);
+    };
+    server.once('error', onError);
+    server.once('listening', onListen);
+    try { server.listen(port, '0.0.0.0'); } catch (err) { server.off('error', onError); onError(err); }
+  });
+}
+
+function findUser(phone) {
+  return db.users.find(user => user.phone === phone);
+}
+
+function addHostAdmin(admin) {
+  if (findUser(admin.phone)) return;
+  commitState({
+    ...db,
+    users: [...db.users, { ...admin, id: 'u_' + randomUUID(), status: 'approved', perms: { manage: true } }]
+  });
+}
+
+module.exports = { startServer, findUser, addHostAdmin };
+
+if (require.main === module) {
+  startServer().catch(err => { console.error('ReelSync failed to start:', err.message); process.exitCode = 1; });
+}
