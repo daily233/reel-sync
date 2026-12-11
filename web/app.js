@@ -398,12 +398,12 @@ function renderMasterTable() {
       : `<div style="min-height:22px;" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')">${escapeHtml(shot.vidAssignee || '')}${vfxSame ? '<div style="margin-top:2px;"><span class="badge b-amber" style="font-size:10px;padding:1px 5px;">✨兼特效</span></div>' : ''}${vfxDiff ? `<div style="margin-top:2px;color:#fbbf24;font-size:10px;">✨${escapeHtml(shot.vfxAssignee)}</div>` : ''}</div>`;
 
     const renderSub = (tk) => {
-      if (ak === 'done') return `<div style="text-align:center;color:#34d399;padding:8px;">✅ 导审通过</div>`;
+      if (ak === 'done') return `<div class="review-complete">✅ 导审通过</div>`;
       const cell = shot.stages[ak][tk], meta = getStatusMeta(cell.status, ak);
       const stClick = (admin && tk === 'video') ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(ak)},'video')" title="点击切换状态" style="cursor:pointer;"` : '';
-      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" style="max-width:240px;" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(ak)},${inlineArg(tk)})">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span class="badge ${meta.cls}" ${stClick}>${meta.label}${admin && tk === 'video' ? ' ▾' : ''}</span></div>
-        ${cell.latestComment ? `<div class="comment-box" style="white-space:normal;word-break:break-word;">${escapeHtml(cell.latestComment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
+      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(ak)},${inlineArg(tk)})">
+        <div class="review-status"><span class="badge ${meta.cls}" ${stClick}>${meta.label}${admin && tk === 'video' ? ' ▾' : ''}</span></div>
+        ${cell.latestComment ? `<div class="comment-box">${escapeHtml(cell.latestComment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
       </div>`;
     };
 
@@ -414,7 +414,7 @@ function renderMasterTable() {
       ? (() => {
           const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status, vfxAk);
           const vstClick = admin ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')" title="点击切换状态" style="cursor:pointer;"` : '';
-          return `<div class="sub-card alert-amber" style="max-width:240px;" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')"><div style="display:flex;justify-content:space-between;gap:6px;"><span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}" ${vstClick}>${vm.label}${admin ? ' ▾' : ''}</span></div>${vc.latestComment ? `<div class="comment-box" style="white-space:normal;word-break:break-word;">${escapeHtml(vc.latestComment)}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
+          return `<div class="sub-card alert-amber" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')"><div class="review-status"><span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}" ${vstClick}>${vm.label}${admin ? ' ▾' : ''}</span></div>${vc.latestComment ? `<div class="comment-box">${escapeHtml(vc.latestComment)}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
         })()
       : `${collapsedVfx}${renderSub('video')}`;
 
@@ -438,9 +438,9 @@ function renderMasterTable() {
       <td data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
         <div style="min-height:22px;" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')">${escapeHtml(shot.imgAssignee || '')}</div>
       </td>
-      <td>${renderSub('image')}</td>
+      <td class="review-cell">${renderSub('image')}</td>
       <td data-col="vidAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'vidAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" onmouseenter="onCellMouseEnter('vidAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
-      <td>${vidReviewCell}</td>
+      <td class="review-cell">${vidReviewCell}</td>
     </tr>`;
   }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
 }
