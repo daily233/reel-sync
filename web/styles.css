@@ -228,13 +228,3 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .screening-dialog p { line-height: 1.5; }
 .screening-dialog label { display: flex; align-items: center; gap: 6px; }
 .screening-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-
-.batch-cell { position: relative; cursor: pointer; }
-.review-cell > .batch-checkbox, .batch-cell > .batch-checkbox {
-  position: absolute; top: 5px; left: 5px; z-index: 2; width: 16px; height: 16px; margin: 0;
-  color-scheme: dark; accent-color: var(--primary); cursor: pointer;
-  outline: 2px solid var(--card); border-radius: 3px;
-}
-.batch-checked { outline: 2px solid var(--primary); outline-offset: -2px; }
-.batch-hint { display: flex; align-items: center; gap: 8px; color: #93c5fd; font-size: 12px; }
-.batch-hint button { padding: 2px 6px; }
