@@ -2,7 +2,7 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
-const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
+const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
 
 let db = null;
 let currentRole = '';
@@ -317,20 +317,21 @@ function getActiveStageKey(shot) {
 }
 function getNextStage(shot, key) {
   const next = STAGES[STAGES.findIndex(stage => stage.key === key) + 1];
-  if (next && next.key !== 'done' && isStageDone(shot, key) && !hasReviewStageStarted(shot, next.key)) return next;
+  if (next && isStageDone(shot, key) && !hasReviewStageStarted(shot, next.key)) return next;
 }
 function canAdvanceStage() {
   return isAdmin() || canReviewTrack('image') || canReviewTrack('video');
 }
-window.advanceShotStage = (id, key) => {
-  const shot = findShot(id);
+window.advanceShotStage = async (id, key) => {
+  const episode = getActiveEpisode();
+  const shot = findShot(id, episode);
   if (!shot || !canAdvanceStage() || getActiveStageKey(shot) !== key) return;
   const next = getNextStage(shot, key);
   if (!next) return;
-  prepareReviewStage(shot, key, next.key, cell => {
-    recordStatusChange(cell, 'pending', { action: `推进至${next.label}` });
-  });
-  return pushState({ title: `已推进至${next.label}`, body: id });
+  const result = await writeReview('/api/reviews/advance-stage', { episode, from: key, uid: shot.uid, onlyApproved: true });
+  if (!result?.changed) return;
+  showToast(`已推进至${next.label}`, id);
+  if (getActiveEpisode() === episode && episodeStage === key) switchEpisode(episode);
 };
 function getActiveVfxKey(shot) {
   if (shot.vfx.draft.status !== 'approved') return 'draft';
@@ -1813,7 +1814,7 @@ const onlyApprovedStage = document.getElementById('onlyApprovedStage');
 
 function currentEpisodeStage() {
   const shots = getEpShots();
-  return episodeStage || STAGES.findLast(({ key }) => shots.some(shot => hasReviewStageStarted(shot, key)))?.key || 'draft';
+  return episodeStage || STAGES.find(({ key }) => shots.some(shot => getActiveStageKey(shot) === key))?.key || 'draft';
 }
 
 function nextEpisodeStage(from) {
@@ -1851,7 +1852,7 @@ document.getElementById('advanceStageForm').onsubmit = async event => {
     if (!result) return;
     advanceStageDialog.close();
     showToast(result.feedback.title, result.feedback.body);
-    if (result.changed && getActiveEpisode() === episode) {
+    if (result.changed && getActiveEpisode() === episode && episodeStage === from) {
       expandedEpisodes.add(episode);
       switchEpisode(episode, nextEpisodeStage(from).key);
     }

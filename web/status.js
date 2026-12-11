@@ -108,7 +108,7 @@
 
   function isReviewStageApproved(shot, stage) {
     const cells = shot.stages?.[stage];
-    return cells?.image?.status === 'approved' && cells?.video?.status === 'approved';
+    return cells?.video?.status === 'approved';
   }
 
   function hasReviewStageStarted(shot, stage) {

@@ -491,6 +491,16 @@ app.post('/api/state', requireUser, (req, res) => {
     else delete shot.finalized;
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
     seen.add(shot.uid);
+    // Older clients may include an automatic stage change in their approval save.
+    // Keep the approval and only open stages through the advance endpoint.
+    if (previous) {
+      for (const stage of stages) {
+        if (!hasReviewStageStarted(previous, stage) && hasReviewStageStarted(shot, stage)) {
+          if (previous.stages?.[stage]) shot.stages[stage] = previous.stages[stage];
+          else delete shot.stages[stage];
+        }
+      }
+    }
     for (const [stage, track] of reviewCells) {
       const before = reviewCell(previous, stage, track);
       const cell = reviewCell(shot, stage, track);
@@ -597,20 +607,25 @@ function advanceEpisodeStage(req, res, from) {
   if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.imgReview || actor.perms?.vidReview)) {
     return res.status(403).json({ ok: false, error: '无权切换审核环节' });
   }
-  const { episode, onlyApproved } = req.body;
+  const { episode, onlyApproved, uid } = req.body;
   const sourceIndex = reviewStages.findIndex(stage => stage.key === from);
   const laterStages = sourceIndex < 0 ? [] : reviewStages.slice(sourceIndex + 1);
   const target = laterStages[0];
   const defaultEpisode = db.config.episode || 'EP401';
   const episodes = db.config.episodes?.length ? db.config.episodes : [defaultEpisode];
-  if (!episodes.includes(episode) || !target || typeof onlyApproved !== 'boolean') {
+  if (!episodes.includes(episode) || !target || typeof onlyApproved !== 'boolean'
+    || (uid !== undefined && (typeof uid !== 'string' || !uid || !onlyApproved))) {
     return res.status(400).json({ ok: false, error: '请选择集数、审核环节和切换范围' });
+  }
+
+  if (uid !== undefined && !db.shots.some(shot => shot.uid === uid && (shot.episode || defaultEpisode) === episode)) {
+    return res.status(404).json({ ok: false, error: '未找到镜头' });
   }
 
   let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0;
   const time = nowTimeBJ();
   const shots = db.shots.map(shot => {
-    if ((shot.episode || defaultEpisode) !== episode) return shot;
+    if ((shot.episode || defaultEpisode) !== episode || (uid !== undefined && shot.uid !== uid)) return shot;
     if (laterStages.some(stage => hasReviewStageStarted(shot, stage.key))) {
       alreadyStarted++;
       return shot;
@@ -632,7 +647,7 @@ function advanceEpisodeStage(req, res, from) {
       prepareReviewStage(next, from, target.key, cell => {
         const entry = {
           id: randomUUID(), authorId: actor.id, time, user: actor.name,
-          action: `批量切换至${target.label}`, fromStatus: cell.status, toStatus: 'pending', images: []
+          action: uid === undefined ? `批量切换至${target.label}` : `推进至${target.label}`, fromStatus: cell.status, toStatus: 'pending', images: []
         };
         entry.comment = historyStatusText(entry);
         (cell.history ??= []).push(entry);
