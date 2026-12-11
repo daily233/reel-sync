@@ -1,4 +1,4 @@
-const { normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText } = require('../web/status');
+const { normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -386,6 +386,8 @@ app.post('/api/state', requireUser, (req, res) => {
     const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
     if (previous === shot) continue;
     shot.uid = previous?.uid || randomUUID();
+    if (previous?.screeningForced) shot.screeningForced = true;
+    else delete shot.screeningForced;
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
     seen.add(shot.uid);
     for (const [stage, track] of reviewCells) {
@@ -454,7 +456,7 @@ app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, re
     const shot = next.shots[index];
     const stage = target?.stage;
     const cell = reviewCell(shot, stage, 'video');
-    if (!stages.includes(stage) || !cell || cell.status === 'locked') {
+    if (!stages.includes(stage) || !cell || !hasReviewStageStarted(shot, stage)) {
       return res.status(400).json({ ok: false, error: '批量操作包含未开放的视频审核项' });
     }
     const key = JSON.stringify([shot.uid, stage]);
@@ -478,6 +480,50 @@ app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, re
     broadcast('notify', { title: '视频状态已更新', body: `${changed} 项视频审核` });
   }
   res.json({ ok: true, changed, state: publicState() });
+});
+
+app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req, res) => {
+  const actor = req.reelUser;
+  if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.imgReview || actor.perms?.vidReview)) {
+    return res.status(403).json({ ok: false, error: '无权切换审核环节' });
+  }
+  const { episode, onlyApproved } = req.body;
+  const defaultEpisode = db.config.episode || 'EP401';
+  const episodes = db.config.episodes?.length ? db.config.episodes : [defaultEpisode];
+  if (!episodes.includes(episode) || typeof onlyApproved !== 'boolean') {
+    return res.status(400).json({ ok: false, error: '请选择集数和切换范围' });
+  }
+  let changed = 0, alreadyStarted = 0, notApproved = 0;
+  const time = nowTimeBJ();
+  const shots = db.shots.map(shot => {
+    if ((shot.episode || defaultEpisode) !== episode) return shot;
+    if (hasReviewStageStarted(shot, 'screening') || hasReviewStageStarted(shot, 'director')) {
+      alreadyStarted++;
+      return shot;
+    }
+    const approved = shot.stages.draft.image.status === 'approved' && shot.stages.draft.video.status === 'approved';
+    if (onlyApproved && !approved) {
+      notApproved++;
+      return shot;
+    }
+    const next = structuredClone(shot);
+    if (!approved) next.screeningForced = true;
+    prepareReviewStage(next, 'draft', 'screening', cell => {
+      const entry = {
+        id: randomUUID(), authorId: actor.id, time, user: actor.name,
+        action: '批量切换至审片', fromStatus: cell.status, toStatus: 'pending', images: []
+      };
+      entry.comment = historyStatusText(entry);
+      (cell.history ??= []).push(entry);
+      cell.status = 'pending';
+    });
+    changed++;
+    return next;
+  });
+  const body = `${episode} 已切换 ${changed} 个，已进入审片或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个`;
+  const feedback = { title: '整集切换审片', body };
+  if (changed) commitState({ ...db, shots });
+  res.json({ ok: true, changed, alreadyStarted, notApproved, feedback, state: publicState() });
 });
 
 app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) => {

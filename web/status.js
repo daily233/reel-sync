@@ -98,6 +98,22 @@
     }
   }
 
+  function hasReviewStageStarted(shot, stage) {
+    const cells = shot?.stages?.[stage];
+    return Boolean(cells?.image && cells.video
+      && (stage === 'draft' || cells.image.status !== 'locked' || cells.video.status !== 'locked'));
+  }
+
+  function prepareReviewStage(shot, from, to, setPending) {
+    for (const track of ['image', 'video']) {
+      const cell = shot.stages[to][track];
+      cell.files = (shot.stages[from][track].files || []).map(file => ({ ...file, strokes: [] }));
+      cell.latestComment = '';
+      cell.latestImages = [];
+      setPending(cell);
+    }
+  }
+
   const videoReviewStatuses = ['todo', 'pending', 'rework', 'director_review', 'upscale_1080', 'pending_1080', 'approved'];
 
   function reviewRoleRank(user) {
@@ -108,7 +124,7 @@
     return Boolean(actor && author && (actor.id === author.id || reviewRoleRank(actor) > reviewRoleRank(author)));
   }
 
-  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId };
+  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();
