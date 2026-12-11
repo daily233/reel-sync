@@ -6,7 +6,6 @@ let db = null;
 let currentRole = localStorage.getItem('reelsync_role') || '';
 let activePage = 'main';
 let activeEpisode = localStorage.getItem('reelsync_episode') || '';
-let filters = { ly: '', vfx: '', imgMaker: '', imgComment: '', vidMaker: '', vidComment: '' };
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
 let viewingVersionIdx = null, verCompareMode = false, vidSyncOffset = 0, cmpLeftIdx = 0, cmpRightIdx = 0;
 let stagedFiles = [], commentImages = [];
@@ -355,6 +354,8 @@ function renderEpisodeSidebar() {
 }
 window.switchEpisode = (ep) => {
   closeDrawer();
+  excludedOptions.clear();
+  document.getElementById('colFilterPopover').classList.add('hidden');
   activeEpisode = ep;
   localStorage.setItem('reelsync_episode', ep);
   selCol = null; selShots.clear();
@@ -373,69 +374,13 @@ window.deleteEpisode = (ep) => {
   pushState({ title: '已删除集数', body: `已删除 ${ep}` });
 };
 
-function renderFilterCounts() {
-  const epShots = getEpShots();
-  const total = epShots.length;
-  const lyFix = epShots.filter(s => s.ly.animFixState !== 'none').length;
-  const vfxYes = epShots.filter(s => s.hasVfx).length;
-  const setOpts = (id, list) => {
-    const sel = document.getElementById(id); if (!sel) return; const cur = sel.value;
-    sel.innerHTML = list.map(([v, t]) => `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
-  };
-  setOpts('colFilterLy', [['', `全部 (${total})`], ['fix', `需返修/待确认 (${lyFix})`]]);
-  setOpts('colFilterVfx', [['', `全部 (${total})`], ['yes', `仅特效 (${vfxYes})`], ['no', `非特效 (${total - vfxYes})`]]);
-  setOpts('colFilterImgMaker', [['', `全部 (${total})`], ...getImgMakers().map(u => [u, `${u} (${epShots.filter(s => s.imgAssignee === u).length})`])]);
-  setOpts('colFilterVidMaker', [['', `全部 (${total})`], ...getVidMakers().map(u => [u, `${u} (${epShots.filter(s => s.vidAssignee === u || (s.hasVfx && s.vfxAssignee === u)).length})`])]);
-
-  let iH = 0, iN = 0, iU = 0, iR = 0, vH = 0, vN = 0, vU = 0;
-  epShots.forEach(s => {
-    const ak = getActiveStageKey(s);
-    if (ak !== 'done') {
-      const ic = s.stages[ak].image, vc = s.stages[ak].video;
-      if (ic.latestComment) iH++; else iN++;
-      if (ic.status !== 'approved') iU++;
-      if (ic.status === 'rework' || ic.status === 'wait_confirm' || ic.escalatedFromVideo) iR++;
-      if (vc.latestComment) vH++; else vN++;
-      if (vc.status !== 'approved') vU++;
-    }
-  });
-  setOpts('colFilterImgComment', [['', `全部 (${total})`], ['has', `有意见 (${iH})`], ['none', `无意见 (${iN})`], ['unapproved', `未通过 (${iU})`], ['rework', `返修/退回 (${iR})`]]);
-  setOpts('colFilterVidComment', [['', `全部 (${total})`], ['has', `有意见 (${vH})`], ['none', `无意见 (${vN})`], ['unapproved', `未通过 (${vU})`]]);
-}
-
 function renderMasterTable() {
-  renderFilterCounts();
+  updateFilterBadges();
   const tbody = document.getElementById('masterTableBody');
   const admin = isAdmin();
-  const optHtml = (arr, sel) => `<option value="" ${!sel ? 'selected' : ''}>未分配</option>` + arr.map(u => `<option value="${escapeHtml(u)}" ${u === sel ? 'selected' : ''}>${escapeHtml(u)}</option>`).join('');
-
-  const list = getEpShots().filter(shot => {
-    if (colExcluded.vfx.has(shot.hasVfx ? 'yes' : 'no')) return false;
-    if (colExcluded.ly.has(shot.ly.animFixState !== 'none' ? 'fix' : 'ok')) return false;
-    if (colExcluded.imgMaker.has(shot.imgAssignee || '')) return false;
-    const vmVal = (shot.hasVfx && getActiveVfxKey(shot) !== 'done') ? (shot.vfxAssignee || shot.vidAssignee || '') : (shot.vidAssignee || '');
-    if (colExcluded.vidMaker.has(vmVal)) return false;
-    const ak = getActiveStageKey(shot);
-    if (filters.ly === 'fix' && shot.ly.animFixState === 'none') return false;
-    if (filters.vfx === 'yes' && !shot.hasVfx) return false;
-    if (filters.vfx === 'no' && shot.hasVfx) return false;
-    if (filters.imgMaker && shot.imgAssignee !== filters.imgMaker) return false;
-    if (filters.vidMaker && shot.vidAssignee !== filters.vidMaker && !(shot.hasVfx && shot.vfxAssignee === filters.vidMaker)) return false;
-    if (ak !== 'done') {
-      const ic = shot.stages[ak].image, vc = shot.stages[ak].video;
-      if (filters.imgComment === 'has' && !ic.latestComment) return false;
-      if (filters.imgComment === 'none' && ic.latestComment) return false;
-      if (filters.imgComment === 'unapproved' && ic.status === 'approved') return false;
-      if (filters.imgComment === 'rework' && ic.status !== 'rework' && ic.status !== 'wait_confirm' && !ic.escalatedFromVideo) return false;
-      if (filters.vidComment === 'has' && !vc.latestComment) return false;
-      if (filters.vidComment === 'none' && vc.latestComment) return false;
-      if (filters.vidComment === 'unapproved' && vc.status === 'approved') return false;
-    }
-    return true;
-  });
-
   const stageCls = { draft: 'b-blue', screening: 'b-amber', director: 'b-purple', done: 'b-green' };
 
+  const list = getEpShots().filter(matchesShotFilters);
   tbody.innerHTML = list.map(shot => {
     const ak = getActiveStageKey(shot);
     const stLabel = ak === 'done' ? '✅ 完成' : STAGES.find(x => x.key === ak).label;
@@ -1152,7 +1097,8 @@ document.addEventListener('click', () => document.getElementById('shotContextMen
 // ==================== 8. 独立待办浮窗 & 目录与权限管理 ====================
 function renderTodoFloat() {
   const items = [];
-  db.shots.forEach(s => {
+  const shots = IS_TODO_ONLY ? db.shots : db.shots.filter(shot => !hasShotFilters() || ((shot.episode || db.config.episode) === getActiveEpisode() && matchesShotFilters(shot)));
+  shots.forEach(s => {
     const first = items.length;
     const ak = getActiveStageKey(s);
     if (s.ly.animFixState === 'wait_img_reviewer' && hasPerm('imgReview')) items.push({ shotId: s.id, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
@@ -1395,8 +1341,7 @@ async function doLogin(silent = false) {
     }
     if (!silent) { errEl.textContent = '⏳ 正在验证管理员身份并启动本机为主机...'; errEl.style.color = '#60a5fa'; errEl.classList.remove('hidden'); }
     try {
-      const res = await window.reelDesktop.authStartHost(phone, password);
-      if (res?.ok && remember) localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
+      const res = await window.reelDesktop.authStartHost(phone, password, remember);
       if (!res?.ok && !silent) {
         errEl.textContent = res?.error || '未搜索到在线主机，仅管理员可启动主机';
         errEl.style.color = '#f87171';
@@ -1424,8 +1369,15 @@ async function doLogin(silent = false) {
   errEl.classList.add('hidden');
   currentRole = r.user.name;
   localStorage.setItem('reelsync_role', currentRole);
-  if (remember) localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
-  else localStorage.removeItem('reelsync_auth');
+  if (window.reelDesktop?.rememberLogin) {
+    localStorage.removeItem('reelsync_auth');
+    const saved = await window.reelDesktop.rememberLogin(remember ? { phone, password } : null).catch(() => false);
+    if (!saved && remember) showToast('未保存密码', '系统安全存储不可用');
+  } else if (remember) {
+    localStorage.setItem('reelsync_auth', JSON.stringify({ phone, password, autoLogin: true }));
+  } else {
+    localStorage.removeItem('reelsync_auth');
+  }
   const epSearch = document.getElementById('epSearchInput');
   if (epSearch) epSearch.value = '';
   document.getElementById('loginModal').classList.add('hidden');
@@ -1455,6 +1407,8 @@ document.getElementById('btnLogout').onclick = () => {
   currentRole = '';
   localStorage.removeItem('reelsync_role');
   localStorage.removeItem('reelsync_auth');
+  window.reelDesktop?.rememberLogin?.(null).catch(() => {});
+  document.getElementById('loginPassword').value = '';
   renderAll();
 };
 document.getElementById('brandHome')?.addEventListener('click', () => { activePage = 'main'; closeDrawer(); renderAll(); });
@@ -1490,25 +1444,21 @@ document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if
   const k = cap.toLowerCase();
   document.getElementById(`dueDate${cap}`).onchange = (e) => { db.deadlines[k] = e.target.value; pushState(); };
 });
-['Ly', 'Vfx', 'ImgMaker', 'ImgComment', 'VidMaker', 'VidComment'].forEach(k => {
-  const fk = k.charAt(0).toLowerCase() + k.slice(1);
-  const _cf = document.getElementById(`colFilter${k}`); if (_cf) _cf.onchange = (e) => { filters[fk] = e.target.value; renderMasterTable(); };
-});
-
 async function restoreLogin() {
   try {
     const auto = await window.reelDesktop?.consumeHostLogin?.();
     const query = new URLSearchParams(location.search);
     const legacy = { phone: query.get('autophone'), password: query.get('autopwd') };
     if (legacy.phone && legacy.password) history.replaceState({}, '', '/');
-    if (currentRole && getCurrentUser() && !auto && !legacy.phone) return;
-    const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
+    const stored = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
+    const saved = await window.reelDesktop?.getRememberedLogin?.() || stored;
+    if (currentRole && getCurrentUser() && !auto && !legacy.phone && !stored) return;
     const credentials = auto || (legacy.phone && legacy.password ? legacy : saved);
     if (!credentials?.phone || !credentials?.password) return;
     document.getElementById('loginPhone').value = credentials.phone;
     document.getElementById('loginPassword').value = credentials.password;
-    if (saved?.autoLogin && saved.phone === credentials.phone) document.getElementById('chkRememberPwd').checked = true;
-    if (auto || legacy.phone || saved?.autoLogin) await doLogin(true);
+    if (auto) document.getElementById('chkRememberPwd').checked = auto.remember !== false;
+    if (!IS_OFFLINE && (auto || legacy.phone || saved?.autoLogin)) await doLogin(true);
   } catch (err) { console.warn(err.message); }
 }
 
@@ -1610,34 +1560,43 @@ document.getElementById('btnOpenConfigFile').onclick = () => {
 let _updating = false;
 async function handleCheckUpdate() {
   if (_updating) return showToast('正在更新', '正在检测或下载更新，请稍候...');
-  if (IS_OFFLINE) return showToast('检测更新失败', '请先连接主机后再检测更新');
+  if (IS_OFFLINE && !window.reelDesktop?.checkForUpdate) return showToast('检测更新失败', '当前页面无法连接更新服务');
   _updating = true;
   const buttons = [document.getElementById('btnCheckUpdate'), document.getElementById('btnLoginCheckUpdate')].filter(Boolean);
   const reset = buttons.map(button => button.textContent);
+  const status = document.getElementById('loginUpdateStatus');
+  const report = (title, message = '') => {
+    status.textContent = message ? `${title} · ${message}` : title;
+    status.classList.remove('hidden');
+    if (document.getElementById('loginModal').classList.contains('hidden')) showToast(title, message);
+  };
+  buttons.forEach(button => { button.disabled = true; button.textContent = '检测中…'; });
+  report('正在检测更新…');
   let unsubscribe;
   try {
     const appVersion = await window.reelDesktop?.getAppVersion?.();
     const query = appVersion ? `?currentVersion=${encodeURIComponent(appVersion)}` : '';
-    const result = await fetchJSON('/api/check-update' + query, { signal: AbortSignal.timeout(15000) });
+    const result = window.reelDesktop?.checkForUpdate ? await window.reelDesktop.checkForUpdate()
+      : await fetchJSON('/api/check-update' + query, { signal: AbortSignal.timeout(16000) });
     if (result.error || result.needOpenBrowser) throw new Error(result.message || '网络连接失败，请稍后重试');
     if (result.hasUpdate && result.downloadUrl && window.reelDesktop?.downloadAndInstallUpdate) {
-      showToast(`发现新版本 v${result.latestVersion}`, `正在下载 ${result.assetName || '最新版安装包'}`);
+      report(`发现新版本 v${result.latestVersion}`, `正在下载 ${result.assetName || '最新版安装包'}`);
       unsubscribe = window.reelDesktop.onUpdateProgress?.(({ percent, downloadedMB, totalMB }) => {
         buttons.forEach(button => { button.textContent = `⬇ 更新中 ${percent}% (${downloadedMB}/${totalMB}MB)`; });
       });
       const installed = await window.reelDesktop.downloadAndInstallUpdate(result.downloadUrl, result.assetName);
       if (!installed.ok) throw new Error(installed.error || '更新失败');
     } else if (result.hasUpdate) {
-      showToast(`发现新版本 v${result.latestVersion}`, result.downloadUrl ? '请在 Windows 桌面端安装更新' : '未找到匹配的安装包，请稍后重试');
+      report(`发现新版本 v${result.latestVersion}`, result.downloadUrl ? '请在 Windows 桌面端安装更新' : '未找到匹配的安装包，请稍后重试');
     } else {
-      showToast(`检测更新 (当前 v${appVersion || result.currentVersion})`, result.message || '当前已是最新版本！');
+      report(`当前已是最新版本 v${appVersion || result.currentVersion}`);
     }
   } catch (err) {
-    showToast('更新失败', err.message);
+    report('更新失败', err.message);
   } finally {
     if (typeof unsubscribe === 'function') unsubscribe();
     _updating = false;
-    buttons.forEach((button, index) => { button.textContent = reset[index]; });
+    buttons.forEach((button, index) => { button.disabled = false; button.textContent = reset[index]; });
   }
 }
 document.getElementById('btnCheckUpdate').onclick = handleCheckUpdate;
@@ -1683,11 +1642,7 @@ if (IS_OFFLINE) {
     st.className = 'badge b-amber';
     st.onclick = () => window.reelDesktop?.retryDiscover();
   }
-  try {
-    const saved = JSON.parse(localStorage.getItem('reelsync_auth') || 'null');
-    if (saved?.phone) document.getElementById('loginPhone').value = saved.phone;
-    if (saved?.password) document.getElementById('loginPassword').value = saved.password;
-  } catch {}
+  void restoreLogin();
 } else {
   if (IS_TODO_ONLY) document.getElementById('loginModal').classList.add('hidden');
   fetch('/api/info').then(r => r.json()).then(info => {
@@ -1867,41 +1822,93 @@ if (_pfxInp) {
   const savedPfx = localStorage.getItem('reelsync_shot_prefix');
   if (savedPfx) _pfxInp.value = savedPfx;
 }
-const colExcluded = { vfx: new Set(), ly: new Set(), imgMaker: new Set(), imgComment: new Set(), vidMaker: new Set(), vidComment: new Set() };
-function getColOptions(col) {
-  if (col === 'vfx') return [['yes', '✨ 含特效'], ['no', '普通镜头']];
-  if (col === 'ly') return [['fix', '需返修/待确认'], ['ok', '正常']];
-  if (col === 'imgMaker') return [['', '未分配'], ...getImgMakers().map(u => [u, u])];
-  if (col === 'vidMaker') return [['', '未分配'], ...getVidMakers().map(u => [u, u])];
-  if (col === 'imgComment' || col === 'vidComment') return [['has', '有意见'], ['none', '无意见'], ['approved', '已通过'], ['unapproved', '未通过']];
-  return [];
+const filterGroups = {
+  vfx: [[['yes', '✨ 含特效'], ['no', '普通镜头']]],
+  ly: [[['fix', '需返修/待确认'], ['ok', '正常']]],
+  stage: [[...STAGES.map(({ key, label }) => [key, label]), ['done', '已完成']]],
+  imgComment: [[['has', '有意见'], ['none', '无意见']], [['approved', '已通过'], ['unapproved', '未通过'], ['rework', '返修/退回']]],
+  vidComment: [[['has', '有意见'], ['none', '无意见']], [['approved', '已通过'], ['unapproved', '未通过'], ['rework', '返修/退回']]]
+};
+const excludedOptions = new Map();
+
+function getFilterGroups(col) {
+  if (col === 'imgMaker' || col === 'vidMaker') {
+    const shots = getEpShots();
+    const names = col === 'imgMaker'
+      ? [...getImgMakers(), ...shots.map(shot => shot.imgAssignee)]
+      : [...getVidMakers(), ...shots.flatMap(shot => [shot.vidAssignee, shot.hasVfx && shot.vfxAssignee])];
+    return [[['', '未分配'], ...Array.from(new Set(names.filter(Boolean))).map(name => [name, name])]];
+  }
+  return filterGroups[col] || [];
 }
-window.openColFilter = (e, col) => {
-  e.stopPropagation();
-  const pop = document.getElementById('colFilterPopover');
-  if (!pop) return;
-  const opts = getColOptions(col);
-  const ex = colExcluded[col];
-  pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:4px;font-size:11px;">
-    <button onclick="colExcluded[${inlineArg(col)}].clear();updateFilterBadges();renderMasterTable();openColFilter(event,${inlineArg(col)})" style="padding:2px 6px;">全选</button>
-    <button onclick="document.getElementById('colFilterPopover').classList.add('hidden')" style="padding:2px 6px;">完成</button>
-  </div>` + opts.map(([val, label]) => `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" ${!ex.has(val) ? 'checked' : ''} onchange="toggleColFilterOpt(${inlineArg(col)},${inlineArg(val)},this.checked)" /><span>${escapeHtml(label)}</span></label>`).join('');
-  pop.style.left = Math.min(e.clientX, window.innerWidth - 190) + 'px';
-  pop.style.top = Math.min(e.clientY + 8, window.innerHeight - 260) + 'px';
-  pop.classList.remove('hidden');
-};
-window.toggleColFilterOpt = (col, val, checked) => {
-  if (checked) colExcluded[col].delete(val);
-  else colExcluded[col].add(val);
-  updateFilterBadges();
-  renderMasterTable();
-};
-function updateFilterBadges() {
-  Object.keys(colExcluded).forEach(col => {
-    const b = document.getElementById('fBadge_' + col);
-    if (b) b.classList.toggle('hidden', colExcluded[col].size === 0);
+
+function hasShotFilters() {
+  return [...excludedOptions].some(([col, excluded]) => getFilterGroups(col).flat().some(([value]) => excluded.has(value)));
+}
+
+function matchesShotFilters(shot) {
+  const stage = getActiveStageKey(shot);
+  const review = track => {
+    const cell = shot.stages[stage === 'done' ? 'director' : stage][track];
+    const rework = ['rework', 'wait_confirm'].includes(cell.status) || Boolean(cell.escalatedFromVideo);
+    return [cell.latestComment ? 'has' : 'none', rework ? 'rework' : cell.status === 'approved' ? 'approved' : 'unapproved'];
+  };
+  const makers = [shot.vidAssignee || ''];
+  if (shot.hasVfx && shot.vfxAssignee) makers.push(shot.vfxAssignee);
+  const values = {
+    stage: [stage], vfx: [shot.hasVfx ? 'yes' : 'no'],
+    ly: [shot.ly.animFixState && shot.ly.animFixState !== 'none' ? 'fix' : 'ok'],
+    imgMaker: [shot.imgAssignee || ''], vidMaker: makers,
+    imgComment: review('image'), vidComment: review('video')
+  };
+  return [...excludedOptions].every(([col, excluded]) => {
+    const selected = values[col].map(value => !excluded.has(value));
+    return col === 'vidMaker' ? selected.some(Boolean) : selected.every(Boolean);
   });
 }
+
+window.openColFilter = (event, col) => {
+  event.stopPropagation();
+  const pop = document.getElementById('colFilterPopover');
+  const groups = getFilterGroups(col);
+  if (!pop || !groups.length) return;
+  const options = groups.flat();
+  const excluded = excludedOptions.get(col) || new Set();
+  excludedOptions.set(col, excluded);
+  pop.innerHTML = '<div><button type="button" data-action="all">全选</button> <button type="button" data-action="invert">反选</button> <button type="button" data-action="done">完成</button></div>'
+    + groups.map(group => '<div>' + group.map(([value, label]) =>
+      `<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" value="${escapeHtml(value)}" ${excluded.has(value) ? '' : 'checked'} />${escapeHtml(label)}</label>`
+    ).join('') + '</div>').join('<hr>');
+  const refresh = () => { renderMasterTable(); renderTodoFloat(); };
+  pop.onchange = e => {
+    if (e.target.type !== 'checkbox') return;
+    if (e.target.checked) excluded.delete(e.target.value);
+    else excluded.add(e.target.value);
+    refresh();
+  };
+  pop.onclick = e => {
+    e.stopPropagation();
+    const action = e.target.dataset.action;
+    if (action === 'done') return pop.classList.add('hidden');
+    if (!['all', 'invert'].includes(action)) return;
+    for (const [value] of options) {
+      if (action === 'all' || excluded.has(value)) excluded.delete(value);
+      else excluded.add(value);
+    }
+    for (const input of pop.querySelectorAll('input')) input.checked = !excluded.has(input.value);
+    refresh();
+  };
+  pop.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 195)) + 'px';
+  pop.style.top = Math.max(0, Math.min(event.clientY + 8, window.innerHeight - 310)) + 'px';
+  pop.classList.remove('hidden');
+};
+function updateFilterBadges() {
+  for (const col of [...Object.keys(filterGroups), 'imgMaker', 'vidMaker']) {
+    const excluded = excludedOptions.get(col) || new Set();
+    document.getElementById('fBadge_' + col)?.classList.toggle('hidden', !getFilterGroups(col).flat().some(([value]) => excluded.has(value)));
+  }
+}
+document.addEventListener('click', () => document.getElementById('colFilterPopover').classList.add('hidden'));
 window.openMakerPicker = (e, shotId, field) => {
   if (!isAdmin()) return;
   e.preventDefault(); e.stopPropagation();

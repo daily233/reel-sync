@@ -1,12 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const dgram = require('dgram');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
+const { createHash } = require('crypto');
+const { checkUpdate, fetchInstaller, installerUrl, sources, updateRepo } = require('../server/updates');
 const { fileURLToPath } = require('url');
 
+const WAITING_PAGE = path.join(__dirname, 'waiting.html');
 const OFFLINE_PAGE = path.join(__dirname, '..', 'web', 'index.html');
 
 const ICON_PATH = path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -125,7 +128,7 @@ function isMainPage(event, offline = false) {
     const pageUrl = httpUrl(frame.url);
     return Boolean(pageUrl && pageUrl.origin === httpUrl(serverUrl)?.origin);
   }
-  try { return fileURLToPath(frame.url) === OFFLINE_PAGE; } catch { return false; }
+  try { return [OFFLINE_PAGE, WAITING_PAGE].includes(fileURLToPath(frame.url)); } catch { return false; }
 }
 
 function ensureMainWin() {
@@ -218,7 +221,8 @@ async function startHostFlow(admin) {
   }
   if (admin) {
     service.addHostAdmin(admin);
-    hostLogin = { phone: admin.phone, password: admin.password };
+    hostLogin = { phone: admin.phone, password: admin.password, remember: admin.remember };
+    persistRememberedLogin(localHostUrl, admin.remember ? admin : null);
   }
   if (!win.isDestroyed()) await loadServer(win, localHostUrl);
 }
@@ -241,8 +245,16 @@ ipcMain.on('open-external-url', (_e, url) => {
   if (link) void shell.openExternal(link.href).catch(console.warn);
 });
 
+let latestUpdate;
+ipcMain.handle('check-for-update', async event => {
+  if (!isMainPage(event) && !isMainPage(event, true)) return { ok: false, error: true, message: '更新请求无效' };
+  const result = await checkUpdate(activeCfg, APP_VERSION, APP_VERSION);
+  latestUpdate = result.hasUpdate ? result : null;
+  return result;
+});
+
 ipcMain.handle('download-and-install-update', async (event, { downloadUrl, assetName } = {}) => {
-  if (!isMainPage(event) || process.platform !== 'win32' || !app.isPackaged) {
+  if ((!isMainPage(event) && !isMainPage(event, true)) || process.platform !== 'win32' || !app.isPackaged) {
     return { ok: false, error: '请在 Windows 正式版中安装更新' };
   }
   if (updateInProgress) return { ok: false, error: '正在下载更新' };
@@ -250,37 +262,55 @@ ipcMain.handle('download-and-install-update', async (event, { downloadUrl, asset
   let updateDir;
   let launched = false;
   try {
-    const url = httpUrl(downloadUrl);
-    const configuredRepo = activeCfg.githubRepo === 'daily233/reel-sync' ? 'daily233/reel-sync-releases' : activeCfg.githubRepo;
-    const asset = decodeURIComponent(url?.pathname.split('/').pop() || '');
-    if (!url || url.origin !== 'https://github.com' || !/^[\w.-]+\/[\w.-]+$/.test(configuredRepo)
-        || !url.pathname.toLowerCase().startsWith(`/${configuredRepo.toLowerCase()}/releases/download/`)
-        || asset !== assetName || !/^[\w. -]*setup[\w. -]*\.exe$/i.test(asset)) {
-      return { ok: false, error: '更新安装包地址无效' };
-    }
-    const resp = await fetch(url, { headers: { 'User-Agent': 'ReelSync-App' }, signal: AbortSignal.timeout(15 * 60 * 1000) });
-    if (!resp.ok || !resp.body) return { ok: false, error: `下载失败 (HTTP ${resp.status})` };
+    const url = installerUrl(downloadUrl, updateRepo(activeCfg), assetName);
+    if (!url) return { ok: false, error: '更新安装包地址无效' };
+    const digest = latestUpdate?.downloadUrl === url ? latestUpdate.digest : '';
     updateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'reelsync-update-'));
     const dest = path.join(updateDir, 'setup.exe');
-    const total = Number(resp.headers.get('content-length') || 0);
-    let downloaded = 0;
-    let lastProgress = 0;
-    const progress = new Transform({
-      transform(chunk, _encoding, callback) {
-        downloaded += chunk.length;
-        const now = Date.now();
-        if (!event.sender.isDestroyed() && (now - lastProgress >= 200 || downloaded === total)) {
-          lastProgress = now;
-          event.sender.send('update-progress', {
-            percent: total ? Math.min(100, Math.round(downloaded / total * 100)) : 0,
-            downloadedMB: (downloaded / 1048576).toFixed(1),
-            totalMB: total ? (total / 1048576).toFixed(1) : '?'
-          });
+    const failures = [];
+    let downloadedInstaller = false;
+    for (const source of sources(url, Boolean(digest) && !activeCfg.githubToken)) {
+      const abortHeaders = new AbortController();
+      const headerTimer = setTimeout(() => abortHeaders.abort(), 8000);
+      try {
+        let resp;
+        try {
+          resp = await fetchInstaller(source, AbortSignal.any([abortHeaders.signal, AbortSignal.timeout(5 * 60 * 1000)]));
+        } finally { clearTimeout(headerTimer); }
+        if (!resp.ok || !resp.body || /text\/html|application\/json/i.test(resp.headers.get('content-type') || '')) {
+          await resp.body?.cancel();
+          throw new Error(`安装包响应无效 (HTTP ${resp.status})`);
         }
-        callback(null, chunk);
+        const total = Number(resp.headers.get('content-length') || 0);
+        const hash = createHash('sha256');
+        let downloaded = 0;
+        let lastProgress = 0;
+        const progress = new Transform({
+          transform(chunk, _encoding, callback) {
+            downloaded += chunk.length;
+            hash.update(chunk);
+            const now = Date.now();
+            if (!event.sender.isDestroyed() && (now - lastProgress >= 200 || downloaded === total)) {
+              lastProgress = now;
+              event.sender.send('update-progress', {
+                percent: total ? Math.min(100, Math.round(downloaded / total * 100)) : 0,
+                downloadedMB: (downloaded / 1048576).toFixed(1),
+                totalMB: total ? (total / 1048576).toFixed(1) : '?'
+              });
+            }
+            callback(null, chunk);
+          }
+        });
+        await pipeline(Readable.fromWeb(resp.body), progress, fs.createWriteStream(dest, { flags: 'wx' }));
+        if (downloaded < 2 || (digest && 'sha256:' + hash.digest('hex') !== digest)) throw new Error('安装包完整性校验失败');
+        downloadedInstaller = true;
+        break;
+      } catch (err) {
+        failures.push(`${new URL(source).hostname}：${err.name === 'AbortError' || err.name === 'TimeoutError' ? '超时' : err.message}`);
+        await fs.promises.rm(dest, { force: true });
       }
-    });
-    await pipeline(Readable.fromWeb(resp.body), progress, fs.createWriteStream(dest, { flags: 'wx' }));
+    }
+    if (!downloadedInstaller) return { ok: false, error: failures.join('；') };
     const { spawn } = require('child_process');
     const bat = [
       '@echo off',
@@ -380,6 +410,51 @@ ipcMain.handle('rediscover-host', (event) => {
   return rediscovery;
 });
 
+function rememberedLoginPath() {
+  return path.join(app.getPath('userData'), 'reelsync.login.enc');
+}
+function loginHost(url) {
+  const parsed = httpUrl(url);
+  return parsed ? parsed.protocol + '//' + parsed.hostname : '';
+}
+function secureLoginStorageAvailable() {
+  return safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
+}
+function readRememberedLogin() {
+  try {
+    if (!secureLoginStorageAvailable()) return null;
+    return JSON.parse(safeStorage.decryptString(fs.readFileSync(rememberedLoginPath())));
+  } catch { return null; }
+}
+function persistRememberedLogin(url, credentials) {
+  const file = rememberedLoginPath();
+  const host = loginHost(url);
+  try {
+    if (!credentials) {
+      if (readRememberedLogin()?.host === host) fs.rmSync(file, { force: true });
+      return true;
+    }
+    if (!host || !secureLoginStorageAvailable()) return false;
+    const { phone, password } = credentials;
+    if (typeof phone !== 'string' || !phone || typeof password !== 'string' || !password) return false;
+    fs.writeFileSync(file + '.tmp', safeStorage.encryptString(JSON.stringify({ host, phone, password })), { mode: 0o600 });
+    fs.renameSync(file + '.tmp', file);
+    return true;
+  } catch {
+    try { fs.rmSync(file + '.tmp', { force: true }); } catch {}
+    return false;
+  }
+}
+ipcMain.handle('get-remembered-login', event => {
+  if (!isMainPage(event) && !isMainPage(event, true)) return null;
+  const saved = readRememberedLogin();
+  if (!saved || (!isMainPage(event, true) && saved.host !== loginHost(event.senderFrame.url))) return null;
+  return { phone: saved.phone, password: saved.password, autoLogin: true };
+});
+ipcMain.handle('remember-login', (event, credentials) =>
+  isMainPage(event) && persistRememberedLogin(event.senderFrame.url, credentials));
+
 function getAdminsCachePath() {
   return path.join(app.getPath('userData'), 'reelsync.admins.json');
 }
@@ -401,7 +476,7 @@ ipcMain.on('sync-admins-cache', (event, admins) => {
     }
   } catch (err) { console.warn('Admin cache update failed:', err.message); }
 });
-ipcMain.handle('auth-start-host', async (event, { phone, password } = {}) => {
+ipcMain.handle('auth-start-host', async (event, { phone, password, remember = true } = {}) => {
   if (!isMainPage(event, true)) return { ok: false, error: '请从离线登录窗口启动主机' };
   const attempt = ++connectionAttempt;
   try {
@@ -419,7 +494,7 @@ ipcMain.handle('auth-start-host', async (event, { phone, password } = {}) => {
       await loadServer(ensureMainWin(), existing);
       return { ok: true };
     }
-    await startHostFlow({ phone: number, password, name: matched.name || '管理员' });
+    await startHostFlow({ phone: number, password, remember, name: matched.name || '管理员' });
     const config = { ...activeCfg, mode: 'host' };
     try {
       fs.writeFileSync(activeCfgPath, JSON.stringify(config, null, 2), 'utf8');

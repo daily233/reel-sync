@@ -29,8 +29,9 @@
       <details>
         <summary>👑 管理员认证启动本机为主机</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
-          <input id="adminPhone" type="tel" placeholder="管理员手机号" />
-          <input id="adminPwd" type="password" placeholder="管理员密码（按回车验证）" />
+          <input id="adminPhone" autocomplete="username" type="tel" placeholder="管理员手机号" />
+          <input id="adminPwd" autocomplete="current-password" type="password" placeholder="管理员密码（按回车验证）" />
+          <label><input id="remember" type="checkbox" checked style="width:auto;"> 记住密码</label>
           <div id="errMsg" class="err"></div>
           <button class="warn" onclick="verifyHost()">✅ 验证并启动主机</button>
         </div>
@@ -39,12 +40,17 @@
     </div>
   </div>
   <script>
+    window.reelDesktop?.getRememberedLogin?.().then(saved => {
+      if (!saved) return;
+      document.getElementById('adminPhone').value ||= saved.phone;
+      document.getElementById('adminPwd').value ||= saved.password;
+    }).catch(() => {});
     async function verifyHost() {
       const phone = document.getElementById('adminPhone').value.trim();
       const password = document.getElementById('adminPwd').value;
       const err = document.getElementById('errMsg');
       err.style.display = 'none';
-      const r = await window.reelDesktop.authStartHost(phone, password);
+      const r = await window.reelDesktop.authStartHost(phone, password, document.getElementById('remember').checked);
       if (!r.ok) {
         err.textContent = r.error || '认证失败：无管理员权限';
         err.style.display = 'block';

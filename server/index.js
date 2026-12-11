@@ -620,72 +620,15 @@ app.post('/api/register', (req, res) => {
   res.json({ ok: true, message: '注册申请已提交，已实时推送给管理员审批！' });
 });
 
-// 检测 GitHub Releases 最新版本（支持私密仓库 Token 与 pre-release，无 Token 时直接提供跳转链接）
-function compareVersions(a, b) {
-  const pattern = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z.-]+))?(?:\+[0-9a-z.-]+)?$/i;
-  const left = pattern.exec(a), right = pattern.exec(b);
-  if (!left || !right) return 0;
-  for (let i = 1; i <= 3; i++) {
-    const diff = Number(left[i]) - Number(right[i]);
-    if (diff) return diff;
-  }
-  if (!left[4] || !right[4]) return Number(!left[4]) - Number(!right[4]);
-  const x = left[4].split('.'), y = right[4].split('.');
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    if (x[i] === y[i]) continue;
-    const nx = /^\d+$/.test(x[i]), ny = /^\d+$/.test(y[i]);
-    if (nx && ny) return Number(x[i]) - Number(y[i]);
-    if (nx !== ny) return nx ? -1 : 1;
-    return x[i] > y[i] ? 1 : -1;
-  }
-  return x.length - y.length;
-}
+const { checkUpdate } = require('./updates');
 
 app.get('/api/check-update', async (req, res) => {
-  const pkg = require(path.join(__dirname, '..', 'package.json'));
-  const clientVersion = req.query.currentVersion;
-  const currentVersion = typeof clientVersion === 'string' && /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$/i.test(clientVersion) ? clientVersion : pkg.version;
-  const mode = (pkg.reelSyncMode || 'host').toLowerCase();
-  let repo = 'daily233/reel-sync-releases', token = '';
-  if (process.env.REELSYNC_CONFIG_PATH && fs.existsSync(process.env.REELSYNC_CONFIG_PATH)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));
-      if (cfg.githubRepo === 'daily233/reel-sync') {
-        cfg.githubRepo = 'daily233/reel-sync-releases';
-      }
-      if (cfg.githubRepo) repo = cfg.githubRepo;
-      if (cfg.githubToken) token = cfg.githubToken;
-    } catch {}
-  }
+  let config;
   try {
-    const headers = { 'User-Agent': 'ReelSync-App', Accept: 'application/vnd.github+json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const resp = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, { headers, signal: AbortSignal.timeout(10000) });
-    if (!resp.ok) {
-      return res.json({
-        ok: false, error: true, currentVersion, hasUpdate: false,
-        message: `检测更新失败（HTTP ${resp.status}），请稍后重试`
-      });
-    }
-    const list = await resp.json();
-    const latest = Array.isArray(list) ? list[0] : null;
-    const latestTag = (latest?.tag_name || '').replace(/^v/i, '');
-    const hasUpdate = compareVersions(latestTag, currentVersion) > 0;
-    const assets = Array.isArray(latest?.assets) ? latest.assets : [];
-    const matched =
-      assets.find(a => typeof a.name === 'string' && /setup.*\.exe$/i.test(a.name));
-    res.json({
-      ok: true,
-      currentVersion,
-      latestVersion: latestTag || currentVersion,
-      hasUpdate,
-      mode,
-      assetName: matched?.name || '',
-      downloadUrl: matched?.browser_download_url || ''
-    });
-  } catch (e) {
-    res.json({ ok: false, error: true, currentVersion, hasUpdate: false, message: `网络连接失败，无法检测更新（当前 v${currentVersion}）` });
-  }
+    if (process.env.REELSYNC_CONFIG_PATH) config = JSON.parse(fs.readFileSync(process.env.REELSYNC_CONFIG_PATH, 'utf8'));
+  } catch {}
+  const pkg = require('../package.json');
+  res.json(await checkUpdate(config, req.query.currentVersion, pkg.version));
 });
 
 const dgram = require('dgram');
