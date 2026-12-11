@@ -18,7 +18,7 @@ const filePickerIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
 const attachmentIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>';
 let activeEpisode = localStorage.getItem('reelsync_episode') || '';
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
-let viewingVersionIdx = null, verCompareMode = false, vidSyncOffset = 0, cmpLeftIdx = 0, cmpRightIdx = 0;
+let viewingVersion = null, verCompareMode = false, vidSyncOffset = 0, cmpLeftIdx = 0, cmpRightIdx = 0;
 let stagedFiles = [], commentImages = [];
 let drawerReworkTask = null;
 let submitting = false;
@@ -373,7 +373,7 @@ function recordStatusChange(cell, nextStatus, { user = currentRole, action = '�
   cell.status = nextStatus;
   cell.history ??= [];
   cell.history.push({
-    id: newReviewId(), authorId: getCurrentUser()?.id, time: nowTimeBJ(), user, action, ...transition, ...(version == null ? {} : { version }),
+    id: newReviewId(), authorId: getCurrentUser()?.id, time: nowTimeBJ(), recordedAt: Date.now(), user, action, ...transition, ...(version == null ? {} : { version }),
     comment: comment ?? historyStatusText(transition), images
   });
   return true;
@@ -614,7 +614,7 @@ function renderMasterTable() {
     const renderSub = (track, stage = displayedReviewStage(shot), title = '') => {
       const cell = getCell(shot, stage, track);
       const status = handedOff && track !== 'vfx' ? 'approved' : statusCode(cell.status);
-      const meta = getStatusMeta(status);
+      const meta = getStatusMeta(status, stage);
       const preview = getReviewPreview(shot, stage, track);
       const comment = latestReviewComment(preview);
       const hasComment = Boolean(comment || preview.latestImages?.length);
@@ -644,7 +644,7 @@ function renderMasterTable() {
     const defBadges = (shot.deferredIssues || []).filter(d => !d.resolved).map(d => `<span class="badge b-amber" style="margin-top:4px;">📌 留待${d.targetStage === 'screening' ? '审片' : '导审'}</span>`).join('');
 
     const noteHtml = shot.note
-      ? `<div style="margin-top:4px;font-size:11px;color:#cbd5e1;font-weight:400;word-break:break-word;cursor:${admin ? 'pointer' : 'default'};" ${admin ? `onclick="event.stopPropagation();editShotNote(${inlineArg(shot.id)})"` : ''}>${escapeHtml(shot.note)}</div>`
+      ? `<div class="shot-note" ${admin ? `onclick="event.stopPropagation();editShotNote(${inlineArg(shot.id)})"` : ''}><span class="shot-note-label">备注</span><span>${escapeHtml(shot.note)}</span></div>`
       : '';
     const vfxBadgeBtn = admin
       ? `<button onclick="event.stopPropagation();toggleVfx(${inlineArg(shot.id)})" title="点击切换是否含特效" style="padding:1px 5px;font-size:10px;${shot.hasVfx ? 'background:rgba(245,158,11,0.2);border-color:rgba(245,158,11,0.5);color:#fbbf24;' : 'opacity:0.45;'}">✨${shot.hasVfx ? '特效' : ''}</button>`
@@ -652,15 +652,18 @@ function renderMasterTable() {
     const noteAddBtn = admin ? `<button onclick="event.stopPropagation();editShotNote(${inlineArg(shot.id)})" title="编辑备注" style="padding:1px 4px;font-size:10px;opacity:0.5;border:none;background:transparent;">📝</button>` : '';
 
     return `<tr class="${done ? 'stage-complete' : ''}">
-      <td data-col="id" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'id',${inlineArg(shot.id)})" onmouseenter="onCellMouseEnter('id',${inlineArg(shot.id)})" oncontextmenu="onShotContextMenu(event,${inlineArg(shot.id)})" class="mono cursor-cell ${isCellSelected('id', shot.id) ? 'cell-selected' : ''}" style="font-weight:700;">
-        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;"><span>${escapeHtml(shot.id)}</span>${vfxBadgeBtn}${noteAddBtn}</div>
-        <div style="margin-top:4px;"><span class="badge ${stageCls[ak]}">${stLabel}</span>${defBadges}</div>
+      <td data-col="id" data-batch-field="id" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'id',${inlineArg(shot.id)})" onmouseenter="onCellMouseEnter('id',${inlineArg(shot.id)})" class="shot-number-cell cursor-cell ${isCellSelected('id', shot.id) ? 'cell-selected' : ''}">
+        <span class="shot-number mono">${escapeHtml(shot.id)}</span>
+        <div class="shot-number-details"><span class="badge ${stageCls[ak]}">${stLabel}</span>${defBadges}${vfxBadgeBtn}${noteAddBtn}</div>
         ${next ? (canAdvanceStage()
           ? `<button type="button" class="stage-advance" onclick="advanceShotStage(${inlineArg(shot.id)},${inlineArg(ak)})">等待${next.label}中 →</button>`
           : `<div class="stage-waiting">等待${next.label}中</div>`) : ''}
         ${noteHtml}
       </td>
-      <td><div class="sub-card ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})"><div style="display:flex;justify-content:space-between;"><span class="mono">${escapeHtml(shortShotId)}</span><span aria-hidden="true" style="color:#60a5fa;">▶</span></div>${lyTag ? `<div style="margin-top:4px;">${lyTag}</div>` : ''}</div></td>
+      <td><button type="button" class="sub-card capture-preview ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})" aria-label="播放拍屏 ${escapeHtml(shortShotId)}">
+        <span class="capture-preview-name"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m10 8.5 5 3.5-5 3.5Z"/></svg><span class="mono">${escapeHtml(shortShotId)}</span></span>
+        ${lyTag}
+      </button></td>
       <td data-batch-field="imgAssignee" data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
         <div style="min-height:22px;">${escapeHtml(getAssignee(shot, 'image'))}</div>
       </td>
@@ -872,13 +875,32 @@ lyFullscreen.addEventListener('close', () => {
 // 审核画布红笔批注
 const rCanvas = document.getElementById('reviewCanvas'), rCtx = rCanvas.getContext('2d');
 let isDrawing = false, curStroke = null;
+function historicalReviewVersions(cell) {
+  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
+  return versions.filter(version => version?.version != null && Number.isSafeInteger(Number(version.version))
+    && Number(version.version) !== Number(cell.version || 0))
+    .sort((a, b) => Number(b.version) - Number(a.version));
+}
+
+function reviewVersionLabel(version) {
+  return version.label || 'V' + version.version;
+}
+
+function getReviewVersionFiles(cell) {
+  const archive = viewingVersion === null ? null : historicalReviewVersions(cell)
+    .find(version => Number(version.version) === viewingVersion);
+  return (archive ? archive.files : cell?.files) || [];
+}
+
+const reviewVersionSelect = document.getElementById('dwVersionSelect');
+const compareVersionButton = document.getElementById('btnCompareVersion');
+
 function getCurFile() {
   if (drawerMode !== 'task' || !selectedTask) return null;
   const shot = getSelectedShot();
   if (!shot) return null;
   const cell = getCell(shot, selectedTask.stageKey, selectedTask.trackKey);
-  const files = cell.versions?.[viewingVersionIdx]?.files || cell.files;
-  return files?.[activeFileIndex] || null;
+  return getReviewVersionFiles(cell)[activeFileIndex] || null;
 }
 let reviewDrawId = 0;
 function drawReviewCanvas() {
@@ -899,7 +921,7 @@ function drawReviewCanvas() {
   }
 }
 rCanvas.onmousedown = (e) => {
-  if (e.button !== 0 || viewingVersionIdx !== null) return;
+  if (e.button !== 0 || viewingVersion !== null) return;
   const f = getCurFile(); if (!f) return;
   const r = rCanvas.getBoundingClientRect();
   isDrawing = true; curStroke = [{ x: (e.clientX - r.left) * (520 / r.width), y: (e.clientY - r.top) * (270 / r.height) }];
@@ -921,7 +943,7 @@ document.getElementById('btnDragOriginal').ondragstart = (e) => {
   else showToast('拖出原图', fp || '当前文件尚未归档到共享盘，无法拖出原图');
 };
 window.openLyDrawer = (id) => { closeDrawer(); lyFrame = 1; drawerMode = 'ly'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id }; setDrawerOpen(true); renderDrawer(); };
-window.openTaskDrawer = (id, sk, tk, vfxApprovalRequested = false) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk, vfxApprovalRequested }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; setDrawerOpen(true); renderDrawer(); };
+window.openTaskDrawer = (id, sk, tk, vfxApprovalRequested = false) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk, vfxApprovalRequested }; activeFileIndex = 0; viewingVersion = null; stagedFiles = []; commentImages = []; setDrawerOpen(true); renderDrawer(); };
 function setDrawerOpen(open) {
   document.documentElement.classList.toggle('drawer-open', open);
   document.getElementById('page-main').inert = open;
@@ -962,6 +984,16 @@ function renderDrawer() {
   if (!shot || (drawerMode === 'task' && selectedTask.trackKey !== 'vfx'
     && !hasReviewStageStarted(shot, selectedTask.stageKey))) { closeDrawer(); return; }
   const drawer = document.getElementById('sideDrawer'), lyPane = document.getElementById('lyPane'), reviewPane = document.getElementById('reviewPane');
+  const { stageKey, trackKey } = selectedTask;
+  const cell = drawerMode === 'task' ? getCell(shot, stageKey, trackKey) : null;
+  const versions = historicalReviewVersions(cell);
+  const selectedArchive = versions.find(version => Number(version.version) === viewingVersion);
+  if (!selectedArchive) viewingVersion = null;
+  const selectedVersion = selectedArchive ? viewingVersion : Number(cell?.version || 0);
+  const prevVer = versions.find(version => (!selectedArchive && selectedVersion === 0) || Number(version.version) < selectedVersion);
+  if (!prevVer) verCompareMode = false;
+  reviewVersionSelect.classList.toggle('hidden', drawerMode !== 'task');
+  compareVersionButton.classList.toggle('hidden', !prevVer);
   const isLightTable = Boolean(compareMode || verCompareMode);
   drawer.classList.toggle('light-table', isLightTable);
   drawer.classList.toggle('wide', !isLightTable && compareMode);
@@ -992,15 +1024,14 @@ function renderDrawer() {
     lyPane.classList.remove('hidden'); reviewPane.classList.add('hidden');
     document.getElementById('reviewVideo').pause();
     document.getElementById('dwActionPanel').classList.add('hidden'); document.getElementById('dwHistoryWrap').classList.add('hidden');
+    document.getElementById('dwStatusBadge').replaceChildren();
     document.getElementById('dwStageLabel').textContent = '拍屏序列帧';
     document.getElementById('dwPathBar').textContent = `${db.config.lyRoot}\\${shot.ly.folder}`;
     drawLyCanvas(shot); return;
   }
 
-  const { stageKey, trackKey } = selectedTask;
-  const cell = getCell(shot, stageKey, trackKey);
   const handedOff = trackKey !== 'vfx' && episodeStage !== 'done' && isHandedOff(shot, stageKey);
-  const meta = getStatusMeta(handedOff ? 'approved' : cell.status);
+  const meta = getStatusMeta(handedOff ? 'approved' : cell.status, stageKey);
   const assignee = getAssignee(shot, trackKey), reviewer = getReviewer(trackKey);
   const canUp = isAdmin() || assignee === currentRole, canRev = canReviewTrack(trackKey);
 
@@ -1039,26 +1070,19 @@ function renderDrawer() {
     ? `${db.config.imageRoot}\\${assigneeLabel(assignee)}\\${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}\\${shot.id}_1.png（同版覆盖）`
     : `${db.config.videoRoot}\\${selectedTask.episode}\\${stageKey === 'draft' ? 'MP4' : 'FIX'}\\${shot.id}.mp4（同名覆盖）`;
 
-  const versions = Array.isArray(cell.versions) ? cell.versions : [];
-  const isViewingHistory = viewingVersionIdx !== null && versions[viewingVersionIdx];
-  const activeVerObj = isViewingHistory ? versions[viewingVersionIdx] : null;
-  const displayFiles = isViewingHistory ? (activeVerObj.files || []) : (cell.files || []);
-  activeFileIndex = Math.max(0, Math.min(activeFileIndex, displayFiles.length - 1));
-
-  const verBadge = document.getElementById('dwVersionBadge');
-  if (verBadge) {
-    if (isViewingHistory) {
-      verBadge.textContent = `历史版 ${activeVerObj.label || ('V' + activeVerObj.version)}`;
-      verBadge.className = 'badge b-amber';
-    } else {
-      verBadge.textContent = `V${cell.version || 1} 当前版`;
-      verBadge.className = 'badge b-blue';
-    }
+  const currentLabel = `V${cell.version || 1} 当前版`;
+  const selectedLabel = selectedArchive ? reviewVersionLabel(selectedArchive) : currentLabel;
+  const options = [new Option(currentLabel, 'current'), ...versions.map(version =>
+    new Option(reviewVersionLabel(version), String(Number(version.version))))];
+  const optionsKey = JSON.stringify(options.map(option => [option.value, option.text]));
+  if (reviewVersionSelect.dataset.options !== optionsKey) {
+    reviewVersionSelect.replaceChildren(...options);
+    reviewVersionSelect.dataset.options = optionsKey;
   }
-  const hasPrevVer = versions.length >= 2 || (versions.length === 1 && !isViewingHistory && versions[0].version !== cell.version);
-  document.getElementById('btnPrevVersion')?.classList.toggle('hidden', !hasPrevVer || (isViewingHistory && viewingVersionIdx === 0));
-  document.getElementById('btnBackCurVersion')?.classList.toggle('hidden', !isViewingHistory);
-  document.getElementById('btnCompareVersion')?.classList.toggle('hidden', !hasPrevVer);
+  reviewVersionSelect.value = viewingVersion === null ? 'current' : String(viewingVersion);
+  reviewVersionSelect.disabled = !versions.length;
+  const displayFiles = (selectedArchive ? selectedArchive.files : cell.files) || [];
+  activeFileIndex = Math.max(0, Math.min(activeFileIndex, displayFiles.length - 1));
 
   const prevNotesBox = document.getElementById('dwPrevNotesBox');
   const prevNotesList = document.getElementById('dwPrevNotesList');
@@ -1079,12 +1103,12 @@ function renderDrawer() {
 
   const verCmpPane = document.getElementById('verComparePane');
   if (verCmpPane) {
-    if (verCompareMode && hasPrevVer) {
+    if (verCompareMode && prevVer) {
       drawer.classList.add('wide');
       verCmpPane.classList.remove('hidden');
-      const prevVer = isViewingHistory ? versions[Math.max(0, viewingVersionIdx - 1)] : (versions.length >= 2 ? versions[versions.length - 2] : versions[0]);
-      const oldFiles = prevVer?.files || [];
-      const newFiles = cell.files || [];
+      const previousLabel = reviewVersionLabel(prevVer);
+      const oldFiles = prevVer.files || [];
+      const newFiles = displayFiles;
       if (cmpLeftIdx >= oldFiles.length) cmpLeftIdx = 0;
       if (cmpRightIdx >= newFiles.length) cmpRightIdx = 0;
       const oldF = oldFiles[cmpLeftIdx] || oldFiles[0];
@@ -1095,7 +1119,7 @@ function renderDrawer() {
       if (isVidCmp) {
         verCmpPane.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span style="font-weight:700;color:#60a5fa;">🔀 视频对比：${escapeHtml(prevVer?.label || '上一版')} vs V${escapeHtml(cell.version)} 当前版</span>
+            <span style="font-weight:700;color:#60a5fa;">🔀 视频对比：${escapeHtml(previousLabel)} vs ${escapeHtml(selectedLabel)}</span>
             <div style="display:flex;gap:4px;">
               <button onclick="syncCmpVideos('play')" class="btn-primary" style="padding:3px 8px;">▶ 同步播放</button>
               <button onclick="syncCmpVideos('pause')" style="padding:3px 8px;">⏸ 同步暂停</button>
@@ -1104,8 +1128,8 @@ function renderDrawer() {
             </div>
           </div>
           <div class="grid-2">
-            <div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;">旧版：${escapeHtml(prevVer?.label || '上一版')}</div><video id="cmpVidOld" src="${escapeHtml(oldUrl)}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
-            <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：V${escapeHtml(cell.version)} 当前版</div><video id="cmpVidNew" src="${escapeHtml(newUrl)}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
+            <div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;">旧版：${escapeHtml(previousLabel)}</div><video id="cmpVidOld" src="${escapeHtml(oldUrl)}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
+            <div><div style="font-size:11px;color:#34d399;margin-bottom:4px;">新版：${escapeHtml(selectedLabel)}</div><video id="cmpVidNew" src="${escapeHtml(newUrl)}" controls playsinline style="width:100%;max-height:240px;background:#000;border-radius:6px;"></video></div>
           </div>`;
       } else {
         const m = window.cmpImgMode || 'side';
@@ -1113,7 +1137,7 @@ function renderDrawer() {
           ? `<div style="position:relative;width:100%;max-width:1100px;margin:0 auto;background:#05070a;border-radius:6px;overflow:hidden;"><img src="${escapeHtml(oldUrl)}" style="width:100%;display:block;object-fit:contain;" /><img id="cmpOverlayTop" src="${escapeHtml(newUrl)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:${window.cmpOverlayAlpha ?? 0.5};" /></div><div style="display:flex;align-items:center;gap:8px;justify-content:center;width:100%;"><span style="font-size:11px;color:#fbbf24;">旧版</span><input type="range" min="0" max="100" value="${Math.round((window.cmpOverlayAlpha ?? 0.5)*100)}" oninput="window.cmpOverlayAlpha=this.value/100;document.getElementById('cmpOverlayTop').style.opacity=window.cmpOverlayAlpha" style="width:240px;" /><span style="font-size:11px;color:#34d399;">新版</span></div>`
           : (m === 'wipe'
             ? `<div style="position:relative;width:100%;max-width:1100px;margin:0 auto;background:#05070a;border-radius:6px;overflow:hidden;"><img src="${escapeHtml(newUrl)}" style="width:100%;display:block;object-fit:contain;" /><div id="cmpWipeLayer" style="position:absolute;inset:0;overflow:hidden;clip-path:inset(0 ${100-(window.cmpWipePct ?? 50)}% 0 0);"><img src="${escapeHtml(oldUrl)}" style="width:100%;height:100%;object-fit:contain;" /></div><div id="cmpWipeLine" style="position:absolute;top:0;bottom:0;left:${window.cmpWipePct ?? 50}%;width:2px;background:#3b82f6;pointer-events:none;"></div></div><div style="display:flex;align-items:center;gap:8px;justify-content:center;width:100%;"><span style="font-size:11px;color:#fbbf24;">A 旧版</span><input type="range" min="0" max="100" value="${window.cmpWipePct ?? 50}" oninput="window.cmpWipePct=+this.value;document.getElementById('cmpWipeLayer').style.clipPath='inset(0 '+(100-this.value)+'% 0 0)';document.getElementById('cmpWipeLine').style.left=this.value+'%'" style="width:280px;" /><span style="font-size:11px;color:#34d399;">B 新版</span></div>`
-            : `<div class="grid-2" style="width:100%;"><div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;text-align:center;">旧版：${escapeHtml(prevVer?.label || '上一版')} (${escapeHtml(oldF?.name || '')})</div><img src="${escapeHtml(oldUrl)}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,${inlineArg(oldUrl)})" /></div><div><div style="font-size:11px;color:#34d399;margin-bottom:4px;text-align:center;">新版：V${escapeHtml(cell.version)} (${escapeHtml(newF?.name || '')})</div><img id="cmpRightImg" src="${escapeHtml(newUrl)}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,${inlineArg(newUrl)})" /></div></div>`);
+            : `<div class="grid-2" style="width:100%;"><div><div style="font-size:11px;color:#fbbf24;margin-bottom:4px;text-align:center;">旧版：${escapeHtml(previousLabel)} (${escapeHtml(oldF?.name || '')})</div><img src="${escapeHtml(oldUrl)}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,${inlineArg(oldUrl)})" /></div><div><div style="font-size:11px;color:#34d399;margin-bottom:4px;text-align:center;">新版：${escapeHtml(selectedLabel)} (${escapeHtml(newF?.name || '')})</div><img id="cmpRightImg" src="${escapeHtml(newUrl)}" style="width:100%;object-fit:contain;background:#05070a;border-radius:6px;cursor:zoom-in;" onclick="openClickImg(event,${inlineArg(newUrl)})" /></div></div>`);
         verCmpPane.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
             <div style="display:flex;gap:4px;">
@@ -1131,6 +1155,7 @@ function renderDrawer() {
       }
     } else {
       verCmpPane.classList.add('hidden');
+      verCmpPane.replaceChildren();
     }
   }
 
@@ -1151,6 +1176,15 @@ function renderDrawer() {
   const curFile = displayFiles[activeFileIndex] || displayFiles[0] || null;
   const curFilePath = curFile?.diskPath || curFile?.path || '';
   const curFileUrl = curFile?.url || (curFilePath ? `/api/media?p=${encodeURIComponent(curFilePath)}` : '');
+  const download = document.getElementById('downloadReviewMedia');
+  const downloadable = curFileUrl.startsWith('/api/media?');
+  download.classList.toggle('hidden', !downloadable);
+  if (downloadable) {
+    download.href = curFileUrl + '&download=1';
+    download.download = curFile.name || '';
+  } else {
+    download.removeAttribute('href');
+  }
   const revCanvas = document.getElementById('reviewCanvas');
   const revVideo = document.getElementById('reviewVideo');
   const hintEl = document.getElementById('reviewCanvasHint');
@@ -1174,7 +1208,7 @@ function renderDrawer() {
     if (revVideo) { revVideo.pause(); }
     if (hintEl) hintEl.textContent = '按住鼠标左键可直接画红圈批注';
   }
-  const canStageMedia = canUp && meta.queue === 'production' && viewingVersionIdx === null;
+  const canStageMedia = canUp && meta.queue === 'production' && viewingVersion === null;
   const emptyMedia = document.getElementById('reviewMediaEmpty');
   emptyMedia.classList.toggle('hidden', Boolean(curFileUrl));
   emptyMedia.innerHTML = canStageMedia
@@ -1183,9 +1217,9 @@ function renderDrawer() {
   hintEl.classList.toggle('hidden', !curFileUrl);
   document.getElementById('btnDragOriginal').classList.toggle('hidden', isVidTrack || !curFileUrl);
   document.getElementById('btnZoomReview')?.classList.toggle('hidden', isVidTrack || !curFile);
-  document.getElementById('btnUndoDraw')?.classList.toggle('hidden', isVidTrack || !curFileUrl);
-  document.getElementById('btnClearDraw')?.classList.toggle('hidden', isVidTrack || !curFileUrl);
-  document.getElementById('btnDeleteCurFile')?.classList.toggle('hidden', !(canUp || canRev) || !curFile || viewingVersionIdx !== null);
+  document.getElementById('btnUndoDraw')?.classList.toggle('hidden', isVidTrack || !curFileUrl || viewingVersion !== null);
+  document.getElementById('btnClearDraw')?.classList.toggle('hidden', isVidTrack || !curFileUrl || viewingVersion !== null);
+  document.getElementById('btnDeleteCurFile')?.classList.toggle('hidden', !(canUp || canRev) || !curFile || viewingVersion !== null);
 
   if (document.getElementById('btnZoomReview')) document.getElementById('btnZoomReview').onclick = () => {
     if (!curFile) return;
@@ -1194,7 +1228,7 @@ function renderDrawer() {
     document.getElementById('clickImgModal').classList.remove('hidden');
   };
   document.getElementById('btnDeleteCurFile').onclick = async () => {
-    if (!(canUp || canRev) || !cell.files.length || viewingVersionIdx !== null) return;
+    if (!(canUp || canRev) || !cell.files.length || viewingVersion !== null) return;
     const removed = cell.files.splice(activeFileIndex, 1)[0];
     activeFileIndex = Math.max(0, Math.min(activeFileIndex, cell.files.length - 1));
     if (cell.files.length === 0) cell.status = 'todo';
@@ -1273,7 +1307,7 @@ function renderDrawer() {
           currentCell.latestImages = [];
           const submittedStatus = originalStatus === 'upscale_1080' ? 'pending_1080' : 'pending';
           recordStatusChange(currentCell, submittedStatus, { user: actor, action: `提交 V${nextVer}`, version: nextVer, comment: message });
-          if (selectedTask === task) { stagedFiles = []; viewingVersionIdx = null; }
+          if (selectedTask === task) { stagedFiles = []; viewingVersion = null; }
           const saved = await pushState();
           if (!saved) return;
 
@@ -1472,23 +1506,55 @@ function renderDrawer() {
   drawReviewCanvas();
 }
 
+function reviewRecordTime(entry) {
+  if (Number.isFinite(entry.recordedAt)) return entry.recordedAt;
+  const time = entry.time || '';
+  // Older dated records were stored in Beijing local time; some client records have no date.
+  const local = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(time);
+  return Date.parse(local ? time.replace(' ', 'T') + '+08:00' : time) || 0;
+}
+
+function reviewRecordComment(entry) {
+  return entry.comment === historyStatusText(entry) ? '' : (entry.comment || '');
+}
+
+function isReviewOpinion(entry) {
+  const action = entry.action || '';
+  if (/^(提交|联动)/.test(action)) return false;
+  const comment = reviewRecordComment(entry).trim();
+  return Boolean(entry.images?.length || (comment && comment !== '通过' && comment !== '无需返修'));
+}
+
 function renderReviewHistory(shot, stage, track) {
   const list = document.getElementById('dwHistoryList');
-  const assignments = (shot.assignmentHistory || []).slice().reverse().map(entry => `
-    <article class="review-record">
+  const assignments = (shot.assignmentHistory || []).map(entry => ({ entry, assignment: true }));
+  const records = assignments.concat(getReviewLineage(shot, stage, track).flatMap(({ stage: source, cell }) => {
+    let submittedVersion = null;
+    return (cell.history || []).flatMap(entry => {
+      const submitted = entry.action?.match(/^提交 V(\d+)$/);
+      if (submitted) submittedVersion = Number(submitted[1]);
+      const version = entry.version == null ? submittedVersion : Number(entry.version);
+      if (viewingVersion !== null && source === stage && version !== null && version !== viewingVersion) return [];
+      return [{ source, entry }];
+    });
+  })).reverse()
+    .sort((a, b) => reviewRecordTime(b.entry) - reviewRecordTime(a.entry));
+  const latest = records.find(record => !record.assignment && isReviewOpinion(record.entry));
+  const ordered = latest ? [latest, ...records.filter(record => record !== latest)] : records;
+  const approved = getCell(shot, stage, track).status === 'approved' || (track !== 'vfx' && isHandedOff(shot, stage));
+  const reviews = ordered.map(record => {
+    const { source, entry, assignment } = record;
+    if (assignment) return `<article class="review-record">
       <div class="review-record-body">${escapeHtml(trackLabels[entry.track])}制作人员变更为：${escapeHtml(assigneeLabel(entry.assignee))}</div>
       <footer class="review-record-meta">${escapeHtml(entry.user)} · ${escapeHtml(entry.time)}</footer>
-    </article>`).join('');
-  const records = getReviewLineage(shot, stage, track).flatMap(({ stage: source, cell }) =>
-    (cell.history || []).map(entry => ({ source, entry }))).reverse();
-  const reviews = records.map(({ source, entry }) => {
-    const from = getStatusMeta(entry.fromStatus), to = getStatusMeta(entry.toStatus);
+    </article>`;
+    const from = getStatusMeta(entry.fromStatus, source), to = getStatusMeta(entry.toStatus, source);
     const transition = entry.fromStatus && entry.toStatus;
-    const comment = entry.comment === historyStatusText(entry) ? '' : entry.comment;
+    const comment = reviewRecordComment(entry);
     const author = getUsers().find(user => user.id === entry.authorId);
     const editable = (comment || entry.images?.length) && canEditReview(getCurrentUser(), author);
     const editing = editable && reviewEdit?.id === entry.id && reviewEdit.source === source;
-    return `<article class="review-record">
+    return `<article class="review-record${record === latest && !approved ? ' review-record-highlight' : ''}">
       ${editing ? `<form class="review-edit-form"><div class="review-comment-composer">
         <textarea aria-label="意见正文" maxlength="8000">${escapeHtml(reviewEdit.text)}</textarea>
         <button type="button" data-choose-review-image title="附上意见图片" aria-label="附上意见图片">${attachmentIcon}</button>
@@ -1499,19 +1565,19 @@ function renderReviewHistory(shot, stage, track) {
       ${editing ? '' : renderThumbStrip(entry.images)}
       <footer class="review-record-meta">
         <span class="review-record-transition">${transition ? `<span class="${from.cls}">${from.label}</span> → <span class="${to.cls}">${to.label}</span>` : ''}</span>
-        <span class="review-record-byline">${source !== stage ? STAGES.find(item => item.key === source).label + ' · ' : ''}${escapeHtml(author?.name || entry.user)} · ${escapeHtml(historyActionLabel(entry.action))} · ${escapeHtml(entry.time)}${entry.editedAt ? ' · 已编辑' : ''}</span>
+        <span class="review-record-byline">${source !== stage ? STAGES.find(item => item.key === source).label + ' · ' : ''}${escapeHtml(author?.name || entry.user)} · ${escapeHtml(historyActionLabel(entry.action, source))} · ${escapeHtml(entry.time)}${entry.editedAt ? ' · 已编辑' : ''}</span>
       </footer>
     </article>`;
   }).join('');
-  list.innerHTML = assignments + reviews || '暂无记录';
+  list.innerHTML = reviews || '暂无记录';
   list.onclick = event => {
     const button = event.target.closest('[data-edit-review],[data-cancel-review]');
     if (!button) return;
-    const record = records.find(({ source, entry }) =>
-      source === button.dataset.reviewStage && entry.id === button.dataset.editReview);
+    const record = records.find(({ source, entry, assignment }) =>
+      !assignment && source === button.dataset.reviewStage && entry.id === button.dataset.editReview);
     const entry = record?.entry;
     reviewEdit = entry ? {
-      id: entry.id, source: record.source, text: entry.comment === historyStatusText(entry) ? '' : (entry.comment || ''),
+      id: entry.id, source: record.source, text: reviewRecordComment(entry),
       images: [...(entry.images || [])], uploading: 0
     } : null;
     renderReviewHistory(shot, stage, track);
@@ -1672,23 +1738,16 @@ document.addEventListener('paste', (e) => {
   if (text) { e.preventDefault(); window._sysPaste = true; applyPaste(text.split(/\r?\n/).map(x => x.trim()).filter(Boolean)); }
 });
 
-window.onShotContextMenu = (e, shotId) => {
+function openShotContextMenu(e, shots) {
   if (!isAdmin()) return;
-  e.preventDefault();
-  if (!isCellSelected('id', shotId)) {
-    clearCellSelection();
-    selCol = 'id';
-    selShots = new Set([shotId]);
-    syncSelClasses();
-  }
-  ctxTargetShots = [...selShots].filter(id => id !== '__NEW__');
+  ctxTargetShots = shots.map(shot => shot.id);
   const m = document.getElementById('shotContextMenu');
   document.getElementById('ctxDeleteLabel').textContent = `删除选中的 ${ctxTargetShots.length} 个镜头`;
   document.getElementById('btnCtxRenameShot').classList.toggle('hidden', ctxTargetShots.length !== 1);
   m.classList.remove('hidden');
   m.style.left = Math.max(0, Math.min(e.clientX, window.innerWidth - m.offsetWidth)) + 'px';
   m.style.top = Math.max(0, Math.min(e.clientY, window.innerHeight - m.offsetHeight)) + 'px';
-};
+}
 const renameShotDialog = document.getElementById('renameShotDialog');
 const renameShotNumber = document.getElementById('renameShotNumber');
 let renameTarget = null;
@@ -1753,7 +1812,7 @@ function renderTodoFloat() {
     if (s.ly.animFixState === 'wait_img_reviewer' && hasPerm('imgReview')) items.push({ shotId: s.id, episode, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
     const addTask = (sk, tk, label) => {
       const cell = getCell(s, sk, tk);
-      const { label: statusLabel, queue } = getStatusMeta(cell.status);
+      const { label: statusLabel, queue } = getStatusMeta(cell.status, sk);
       const maker = getAssignee(s, tk);
       const needsProduction = queue === 'production' && maker && maker === currentRole;
       const needsReview = queue === 'review' && canReviewTrack(tk);
@@ -2413,7 +2472,7 @@ function stepShot(delta) {
   selectedTask = { ...selectedTask, shotId: next.id };
   lyFrame = 1; stagedFiles = []; commentImages = [];
   window._draftCommentText = '';
-  activeFileIndex = 0; viewingVersionIdx = null; verCompareMode = false;
+  activeFileIndex = 0; viewingVersion = null; verCompareMode = false;
   renderDrawer();
 }
 function stepImage(delta) {
@@ -2421,8 +2480,7 @@ function stepImage(delta) {
   const shot = getSelectedShot();
   if (!shot) return;
   const cell = getCell(shot, selectedTask.stageKey, selectedTask.trackKey);
-  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
-  const files = (viewingVersionIdx !== null && versions[viewingVersionIdx]) ? (versions[viewingVersionIdx].files || []) : (cell?.files || []);
+  const files = getReviewVersionFiles(cell);
   const next = activeFileIndex + delta;
   if (next >= 0 && next < files.length) {
     activeFileIndex = next;
@@ -2433,19 +2491,18 @@ document.getElementById('btnPrevShot')?.addEventListener('click', () => stepShot
 document.getElementById('btnNextShot')?.addEventListener('click', () => stepShot(1));
 document.getElementById('btnPrevImg')?.addEventListener('click', () => stepImage(-1));
 document.getElementById('btnNextImg')?.addEventListener('click', () => stepImage(1));
-document.getElementById('btnPrevVersion')?.addEventListener('click', () => {
-  if (!selectedTask || !db) return;
-  const shot = getSelectedShot();
-  const cell = shot ? getCell(shot, selectedTask.stageKey, selectedTask.trackKey) : null;
-  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
-  if (!versions.length) return;
-  if (viewingVersionIdx === null) viewingVersionIdx = Math.max(0, versions.length - 2);
-  else if (viewingVersionIdx > 0) viewingVersionIdx -= 1;
-  activeFileIndex = 0;
+function selectReviewVersion(version) {
+  if (!selectedTask || drawerMode !== 'task') return;
+  viewingVersion = version;
+  activeFileIndex = cmpLeftIdx = cmpRightIdx = vidSyncOffset = 0;
+  reviewEdit = null;
   renderDrawer();
+}
+
+reviewVersionSelect.addEventListener('change', () => {
+  selectReviewVersion(reviewVersionSelect.value === 'current' ? null : Number(reviewVersionSelect.value));
 });
-document.getElementById('btnBackCurVersion')?.addEventListener('click', () => { viewingVersionIdx = null; activeFileIndex = 0; renderDrawer(); });
-document.getElementById('btnCompareVersion')?.addEventListener('click', () => { verCompareMode = !verCompareMode; renderDrawer(); });
+compareVersionButton.addEventListener('click', () => { verCompareMode = !verCompareMode; renderDrawer(); });
 
 document.addEventListener('keydown', (e) => {
   if (!selectedTask || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
@@ -2475,18 +2532,14 @@ window.jumpToVersionNote = (ver, tc) => {
   if (!selectedTask || !db) return;
   const shot = getSelectedShot();
   const cell = shot ? getCell(shot, selectedTask.stageKey, selectedTask.trackKey) : null;
-  const versions = Array.isArray(cell?.versions) ? cell.versions : [];
-  const idx = versions.findIndex(v => v.version === ver);
-  if (idx >= 0) viewingVersionIdx = idx;
-  renderDrawer();
+  if (historicalReviewVersions(cell).some(version => Number(version.version) === ver)) selectReviewVersion(ver);
   if (tc) {
     const v = document.getElementById('reviewVideo');
     if (v) setTimeout(() => { v.currentTime = parseFloat(tc) || 0; }, 200);
   }
 };
 window.jumpToCurrentNote = (tc) => {
-  viewingVersionIdx = null;
-  renderDrawer();
+  selectReviewVersion(null);
   if (tc) {
     const v = document.getElementById('reviewVideo');
     if (v) setTimeout(() => { v.currentTime = parseFloat(tc) || 0; }, 200);
@@ -2521,7 +2574,7 @@ document.addEventListener('keydown', (e) => {
 
 // ==================== v1.3.2 预览区直拖上传 + 右键批量特效 ====================
 function stageReviewMedia(files) {
-  if (!selectedTask || viewingVersionIdx !== null || !document.getElementById('fileInput')) return;
+  if (!selectedTask || viewingVersion !== null || !document.getElementById('fileInput')) return;
   const image = selectedTask.trackKey === 'image';
   const accepted = Array.from(files).filter(file => {
     if (image) return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|tiff?|heic|tga|exr|psd)$/i.test(file.name);
@@ -2533,7 +2586,7 @@ function stageReviewMedia(files) {
 }
 const reviewPane = document.getElementById('reviewPane');
 reviewPane.ondragover = event => {
-  if (!document.getElementById('fileInput') || viewingVersionIdx !== null) return;
+  if (!document.getElementById('fileInput') || viewingVersion !== null) return;
   event.preventDefault();
   reviewPane.classList.add('media-dragging');
 };
@@ -2564,7 +2617,7 @@ if (_pfxInp) {
   const savedPfx = localStorage.getItem('reelsync_shot_prefix');
   if (savedPfx) _pfxInp.value = savedPfx;
 }
-const reviewStatusOptions = Object.entries(statuses).map(([key, meta]) => [key, meta.label]);
+const reviewStatusOptions = Object.keys(statuses).map(key => [key, getStatusMeta(key, 'screening').label]);
 const filterGroups = {
   vfx: [[['yes', '✨ 含特效'], ['no', '普通镜头']]],
   ly: [[['fix', '需返修/待确认'], ['ok', '正常']]],
@@ -2798,7 +2851,7 @@ function openBatchStatusMenu(event, track, shots, selection) {
   const choices = track === 'vfx' ? ['rework']
     : track === 'image' ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
   batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.filter(status => status !== 'approved' || canReviewTrack(track)).map(status =>
-    `<button type="button" data-batch-status="${status}">${getStatusMeta(status).label}</button>`
+    `<button type="button" data-batch-status="${status}">${getStatusMeta(status, episodeStage || targets[0].stageKey).label}</button>`
   ).join('');
   for (const button of batchMenu.querySelectorAll('[data-batch-status]')) {
     button.onclick = async event => {
@@ -2868,7 +2921,8 @@ document.addEventListener('mouseup', event => {
   const visible = new Set(batchCells(field).map(cell => cell.dataset.shot));
   const shots = getEpShots().filter(shot => visible.has(shot.id) && selShots.has(shot.id));
   if (!shots.length) { clearCellSelection(); return; }
-  if (field === 'image' || field === 'video' || field === 'vfx') openBatchStatusMenu(event, field, shots, selShots);
+  if (field === 'id') openShotContextMenu(event, shots);
+  else if (field === 'image' || field === 'video' || field === 'vfx') openBatchStatusMenu(event, field, shots, selShots);
   else openMakerMenu(event, field, shots, selShots);
 });
 document.addEventListener('contextmenu', event => {
@@ -2892,7 +2946,7 @@ window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiv
   if (!cell) return;
   menu.innerHTML = QUICK_STATUSES.filter(status => (allowQuickRework || status !== 'rework')
     && (status !== 'approved' || canReviewTrack(trackKey))).map(status =>
-    `<button ${cell.status === status ? `aria-current="true" ${status === 'rework' ? '' : 'disabled'}` : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)},event)" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status).label}</button>`
+    `<button ${cell.status === status ? `aria-current="true" ${status === 'rework' ? '' : 'disabled'}` : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)},event)" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status, stageKey).label}</button>`
   ).join('');
   menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 140)) + 'px';
   menu.style.top = Math.max(0, Math.min(event.clientY + 6, window.innerHeight - 260)) + 'px';

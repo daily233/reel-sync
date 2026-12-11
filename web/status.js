@@ -35,9 +35,11 @@
     return typeof value === 'string' ? (aliases.get(value.trim()) || value.trim()) : value;
   }
 
-  function getStatusMeta(value) {
+  function getStatusMeta(value, stage) {
     const key = statusCode(value);
-    return Object.hasOwn(statuses, key) ? statuses[key] : statuses.locked;
+    const meta = Object.hasOwn(statuses, key) ? statuses[key] : statuses.locked;
+    return key === 'director_review' && (stage === 'screening' || stage === 'director')
+      ? { ...meta, label: '待复核' } : meta;
   }
 
   function normalizeShotStatuses(shots) {
@@ -57,8 +59,8 @@
     return '';
   }
 
-  function historyActionLabel(action) {
-    return aliases.has(action) ? getStatusMeta(action).label : action;
+  function historyActionLabel(action, stage) {
+    return aliases.has(action) ? getStatusMeta(action, stage).label : action;
   }
 
   function newReviewId() {
@@ -82,7 +84,7 @@
         const comment = '氛围帧有返修';
         video.latestComment = [...new Set([comment, ...(video.latestComment || '').split('\n').filter(Boolean)])].join('\n');
         (video.history ??= []).push({
-          id: newReviewId(), authorId: authorId ?? null, time, user: actor || '系统', action: '联动返修', comment,
+          id: newReviewId(), authorId: authorId ?? null, time, recordedAt: Date.now(), user: actor || '系统', action: '联动返修', comment,
           fromStatus: video.status, toStatus: 'rework', version: video.version
         });
         video.status = 'rework';
@@ -90,7 +92,7 @@
       } else if (video.status === 'approved' && before.video.status !== 'approved' && image.status !== 'approved') {
         const comment = '视频通过，氛围帧同步通过';
         (image.history ??= []).push({
-          id: newReviewId(), authorId: authorId ?? null, time, user: actor || '系统', action: '联动通过', comment,
+          id: newReviewId(), authorId: authorId ?? null, time, recordedAt: Date.now(), user: actor || '系统', action: '联动通过', comment,
           fromStatus: image.status, toStatus: 'approved', version: image.version
         });
         image.status = 'approved';

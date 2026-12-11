@@ -124,6 +124,15 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 /* Sub-cards inside table */
 .sub-card { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px; cursor: pointer; transition: border-color 0.15s; }
 .sub-card:hover { border-color: var(--primary); }
+.master-table .shot-number-cell { vertical-align: top; }
+.shot-number { display: block; padding: 4px 6px; border: 1px solid #53627b; border-radius: 5px; background: var(--bg); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.shot-number-details { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.shot-note { display: flex; align-items: start; gap: 5px; margin-top: 5px; padding: 4px 6px; border-inline-start: 3px solid #fbbf24; border-radius: 4px; background: #352710; color: #fde68a; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; }
+.shot-note[onclick] { cursor: pointer; }
+.shot-note-label { flex: none; color: #fbbf24; font-weight: 700; }
+.capture-preview { display: grid; gap: 4px; width: 100%; text-align: left; }
+.capture-preview-name { display: flex; align-items: center; gap: 6px; }
+.capture-preview-name .ico { flex: none; width: 18px; height: 18px; color: #93c5fd; }
 .sub-card.alert-red { border-color: var(--error); background: rgba(239,68,68,0.08); }
 .sub-card.alert-amber { border-color: var(--warning); background: rgba(245,158,11,0.08); }
 .review-preview-toggle { padding: 1px 5px; font-size: 11px; }
@@ -145,7 +154,11 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .drawer.light-table #verComparePane img, .drawer.light-table #verComparePane video { max-height: calc(100vh - 200px) !important; height: calc(100vh - 200px); width: 100%; object-fit: contain; background: #05070a; }
 .drawer.light-table #visualGrid canvas, .drawer.light-table #visualGrid video { max-height: calc(100vh - 210px) !important; }
 .nav-actions > button, .nav-actions > span { height: 30px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
-.drawer-hdr { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.drawer-hdr { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#dwVersionSelect { padding: 3px 7px; max-width: 100%; }
+#dwStatusBadge:empty { display: none; }
+.review-download { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: #93c5fd; text-decoration: none; }
+.review-download:hover { border-color: var(--primary); }
 .drawer-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .dropzone { border: 2px dashed var(--border); border-radius: 8px; padding: 12px; text-align: center; cursor: pointer; }
 .dropzone:hover { border-color: var(--primary); background: rgba(59,130,246,0.06); }
@@ -224,6 +237,7 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .image-revision-toast strong { color: #fde68a; }
 
 .review-record { display: grid; gap: 9px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.review-record.review-record-highlight { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; }
 .review-record-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .review-record-main:empty { display: none; }
 .review-record-body { font-size: 14px; font-weight: 650; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

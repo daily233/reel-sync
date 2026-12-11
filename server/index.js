@@ -289,7 +289,7 @@ function commitState(next, actor) {
     const history = [...(previous.assignmentHistory || [])];
     if (actor) {
       for (const track of assignments) {
-        history.push({ track, assignee: getAssignee(shot, track), user: actor.name, time: nowTimeBJ() });
+        history.push({ track, assignee: getAssignee(shot, track), user: actor.name, time: nowTimeBJ(), recordedAt: Date.now() });
       }
     }
     if (history.length) shot.assignmentHistory = history;
@@ -332,7 +332,7 @@ function notifyShotChanges(previous, shot, assignments, actor) {
     if (track === 'vfx' && !shot.hasVfx) continue;
     const before = reviewCell(previous, stage, track);
     const cell = reviewCell(shot, stage, track);
-    const { queue, label } = getStatusMeta(cell?.status);
+    const { queue, label } = getStatusMeta(cell?.status, stage);
     if (!queue && cell?.status !== 'approved') continue;
     const entry = newStatusEntry(before, cell);
     if (before?.status === cell.status && !entry) continue;
@@ -719,7 +719,7 @@ app.post('/api/episodes/archive', requireUser, checkReviewRevision, (req, res) =
 
 function appendReviewStatus(cell, actor, status, action, comment, images = []) {
   const entry = {
-    id: randomUUID(), authorId: actor.id, time: nowTimeBJ(), user: actor.name,
+    id: randomUUID(), authorId: actor.id, time: nowTimeBJ(), recordedAt: Date.now(), user: actor.name,
     action, fromStatus: cell.status, toStatus: status, images
   };
   entry.comment = comment || historyStatusText(entry);
@@ -816,7 +816,7 @@ function batchReviewStatus(req, res, track) {
     seen.add(key);
     const time = nowTimeBJ();
     const entry = {
-      id: randomUUID(), authorId: actor.id, time, user: actor.name, action: '批量切换状态',
+      id: randomUUID(), authorId: actor.id, time, recordedAt: Date.now(), user: actor.name, action: '批量切换状态',
       fromStatus: cell.status, toStatus: status, images: []
     };
     entry.comment = status === 'rework' ? defaultReworkComment(stage) : historyStatusText(entry);
@@ -894,7 +894,7 @@ function advanceEpisodeStage(req, res, from) {
     } else {
       prepareReviewStage(next, from, target.key, cell => {
         const entry = {
-          id: randomUUID(), authorId: actor.id, time, user: actor.name,
+          id: randomUUID(), authorId: actor.id, time, recordedAt: Date.now(), user: actor.name,
           action: uid === undefined ? `批量切换至${target.label}` : `推进至${target.label}`, fromStatus: cell.status, toStatus: 'pending', images: []
         };
         entry.comment = historyStatusText(entry);
