@@ -115,9 +115,10 @@
           <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:6px;">
             <input id="manualShotId" type="text" placeholder="镜头号如 001" class="mono" style="width:110px;height:30px;padding:4px 8px;" />
             <button id="btnManualAddShot" class="btn-primary" style="height:30px;padding:0 12px;">+ 新建</button>
-            <button id="btnOpenAdvanceStage" type="button" style="height:30px;padding:0 12px;">一键审片</button>
           </div>
+          <button id="btnOpenAdvanceStage" type="button" style="height:30px;padding:0 12px;">一键审片</button>
         </div>
+        <button id="btnSyncLyEpisode" type="button" class="btn-primary" style="margin-left:auto;height:30px;"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 一键同步本集 LY 拍屏</button>
       </div>
 
       <!-- 主页全局分配表（点击列标题弹出勾选筛选，无多余下拉框） -->
@@ -162,7 +163,6 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="btnOpenConfigFile">📄 打开配置文件</button>
           <button id="btnScanEpisodes">🔍 扫描视频总目录集数</button>
-          <button id="btnSyncLyEpisode" class="btn-primary"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 一键同步本集 LY 拍屏</button>
         </div>
       </div>
       <div class="grid-4">
@@ -170,6 +170,13 @@
         <label><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片总目录<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgImageRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgImageRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
         <label><svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg> LY 拍屏总目录（填到 Shot）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgLyRoot" type="text" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgLyRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
         <label><svg class="ico" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg> 历史版本备份目录（自选路径）<div style="display:flex;gap:4px;margin-top:4px;"><input id="cfgHistoryRoot" type="text" placeholder="留空不存历史版" class="mono" style="flex:1;" /><button onclick="pickDirInto('cfgHistoryRoot')" title="选择文件夹"><svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button></div></label>
+      </div>
+      <div id="commentImageRootSetting">
+        <label for="cfgCommentImageRoot">返修图片保存目录</label>
+        <div style="display:flex;gap:4px;margin-top:4px;">
+          <input id="cfgCommentImageRoot" type="text" placeholder="主机绝对路径，留空使用默认目录" class="mono" style="flex:1;" />
+          <button type="button" onclick="pickDirInto('cfgCommentImageRoot')">选择文件夹</button>
+        </div>
       </div>
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding-top:4px;">
         <button id="btnSaveConfig" class="btn-success">保存共享盘目录配置</button>
@@ -227,6 +234,7 @@
 
   <!-- 镜头号右键批量菜单 -->
   <div id="shotContextMenu" class="ctx-menu hidden" style="display:flex;flex-direction:column;gap:2px;">
+    <button id="btnCtxRenameShot" type="button" style="width:100%;text-align:left;border:none;background:transparent;">重命名镜头</button>
     <button id="btnCtxSetVfxOn" style="width:100%;text-align:left;color:#fbbf24;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg> 批量标记为特效</button>
     <button id="btnCtxSetVfxOff" style="width:100%;text-align:left;color:var(--muted);border:none;background:transparent;">✕ 批量取消特效</button>
     <button id="btnCtxDeleteShots" style="width:100%;text-align:left;color:#f87171;border:none;background:transparent;"><svg class="ico" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg> <span id="ctxDeleteLabel">删除选中镜头</span></button>
@@ -333,9 +341,21 @@
     <form id="advanceStageForm">
       <strong id="advanceStageTitle">一键审片</strong>
       <p id="advanceStageScope"></p>
+      <label id="onlyApprovedStageOption"><input id="onlyApprovedStage" type="checkbox" checked /> 没通过的镜头不切换</label>
       <div class="advance-stage-dialog-actions">
         <button id="btnCancelAdvanceStage" type="button">取消</button>
         <button id="btnConfirmAdvanceStage" type="submit" class="btn-primary">确认推进</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="renameShotDialog" class="card advance-stage-dialog" aria-labelledby="renameShotTitle">
+    <form id="renameShotForm">
+      <strong id="renameShotTitle">重命名镜头</strong>
+      <p><label for="renameShotNumber">镜头编号</label><span id="renameShotPrefix" class="mono"></span><input id="renameShotNumber" class="mono" type="text" inputmode="numeric" pattern="[0-9]+" required size="8" /><span id="renameShotSuffix" class="mono"></span></p>
+      <div class="advance-stage-dialog-actions">
+        <button id="btnCancelRenameShot" type="button">取消</button>
+        <button type="submit" class="btn-primary">确认重命名</button>
       </div>
     </form>
   </dialog>

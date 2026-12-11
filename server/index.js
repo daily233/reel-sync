@@ -15,6 +15,9 @@ const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif|tiff?|ico|heic|heif|tga|exr|ps
 const VIDEO_EXT = /\.(mp4|mov|mkv|avi|webm|m4v|mpg|mpeg|wmv|mxf|flv|3gp)$/i;
 const DATA_DIR = process.env.REELSYNC_DATA_DIR || path.join(__dirname, 'data');
 const COMMENT_IMG_DIR = path.join(DATA_DIR, 'comment_images');
+const COMMENT_IMAGE_URL = /^\/comment-images\/(cmt_[a-f0-9-]+\.[a-z0-9]+)$/;
+const COMMENT_IMAGE_RETENTION_MS = 20 * 24 * 60 * 60 * 1000;
+const COMMENT_IMAGE_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const DB_FILE = path.join(DATA_DIR, 'reelsync.json');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
@@ -87,7 +90,8 @@ function defaultState() {
       imgReviewer: '管理员',
       vidReviewer: '管理员'
     },
-    shots: []
+    shots: [],
+    archivedEpisodes: []
   };
 }
 
@@ -334,7 +338,22 @@ app.use(express.static(path.join(__dirname, '..', 'web'), {
   lastModified: false,
   setHeaders: (res) => res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
 }));
-app.use('/comment-images', express.static(COMMENT_IMG_DIR, { setHeaders: res => res.setHeader('X-Content-Type-Options', 'nosniff') }));
+app.get('/comment-images/:name', (req, res, next) => {
+  const name = req.params.name;
+  if (!commentImageName('/comment-images/' + name)) return res.sendStatus(404);
+  for (const root of commentImageRoots()) {
+    const file = path.join(root, name);
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    } catch {
+      continue;
+    }
+    return res.sendFile(file, { headers: { 'X-Content-Type-Options': 'nosniff' } }, error => {
+      if (error) next(error);
+    });
+  }
+  res.sendStatus(404);
+});
 
 const uploadDisk = multer({
   storage: multer.diskStorage({
@@ -416,6 +435,13 @@ app.post('/api/state', requireUser, (req, res) => {
   const isLeaderOrAdmin = canManage || canImgRev || canVidRev;
 
   const defEp = db.config?.episode || 'EP401';
+  const currentCommentRoot = db.config.commentImageRoot || '';
+  const requestedCommentRoot = canManage && Object.hasOwn(nextState.config, 'commentImageRoot')
+    ? nextState.config.commentImageRoot : currentCommentRoot;
+  if (typeof requestedCommentRoot !== 'string') {
+    return res.status(400).json({ ok: false, error: '返修图片保存目录无效' });
+  }
+  const commentImageRoot = cleanWinPath(requestedCommentRoot);
   const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
   const oldMap = new Map(db.shots.map(shot => [shotKey(shot), shot]));
 
@@ -485,7 +511,8 @@ app.post('/api/state', requireUser, (req, res) => {
     const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
     if (previous === shot) continue;
     shot.uid = previous?.uid || randomUUID();
-    delete shot.screeningForced;
+    if (previous?.screeningForced === true) shot.screeningForced = true;
+    else delete shot.screeningForced;
     if (previous?.finalized) shot.finalized = true;
     else delete shot.finalized;
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
@@ -538,6 +565,24 @@ app.post('/api/state', requireUser, (req, res) => {
     if (previous) syncStageReviews(previous, shot, actor, nowTimeBJ(), actorUser.id);
     ensureHistoryIds(shot, db.users);
   }
+  if (commentImageRoot !== currentCommentRoot && commentImageRoot) {
+    if (!path.isAbsolute(commentImageRoot)) {
+      return res.status(400).json({ ok: false, error: '请输入主机上的绝对路径作为返修图片保存目录' });
+    }
+    try {
+      fs.mkdirSync(commentImageRoot, { recursive: true });
+      fs.accessSync(commentImageRoot, fs.constants.W_OK);
+    } catch (error) {
+      return res.status(400).json({ ok: false, error: '主机无法写入返修图片保存目录：' + (error.code || error.message) });
+    }
+  }
+  const commentImagePreviousRoots = [...new Set([
+    ...(db.config.commentImagePreviousRoots || []), currentCommentRoot
+  ].filter(root => root && root !== commentImageRoot))];
+  nextState.config = { ...nextState.config, commentImageRoot, commentImagePreviousRoots };
+  const episodes = nextState.config.episodes;
+  nextState.archivedEpisodes = db.archivedEpisodes.filter(({ episode }) =>
+    !Array.isArray(episodes) || episodes.includes(episode) || nextState.shots.some(shot => shot.episode === episode));
   commitState(nextState, actorUser);
   // Older clients may send their own shot notifications. Those are produced from committed state.
   if (globalNoticeTitles.has(notify?.title) && typeof notify.body === 'string') {
@@ -552,6 +597,26 @@ function checkReviewRevision(req, res, next) {
   }
   next();
 }
+
+app.post('/api/episodes/archive', requireUser, checkReviewRevision, (req, res) => {
+  const { perms } = req.reelUser;
+  if (!(perms?.all || perms?.manage || perms?.imgReview || perms?.vidReview)) {
+    return res.status(403).json({ ok: false, error: '无权管理集数归档' });
+  }
+  const { episode, archived } = req.body;
+  const episodes = db.config.episodes?.length ? db.config.episodes : [db.config.episode || 'EP401'];
+  if (typeof archived !== 'boolean' || !episodes.includes(episode)) {
+    return res.status(400).json({ ok: false, error: '请选择要操作的集数' });
+  }
+  const existing = db.archivedEpisodes.find(item => item.episode === episode);
+  if (archived !== Boolean(existing)) {
+    const archivedEpisodes = archived
+      ? [...db.archivedEpisodes, { episode, archivedAt: new Date().toISOString() }]
+      : db.archivedEpisodes.filter(item => item.episode !== episode);
+    commitState({ ...db, archivedEpisodes });
+  }
+  res.json({ ok: true, state: publicState() });
+});
 
 function batchReviewStatus(req, res, track) {
   const actor = req.reelUser;
@@ -623,6 +688,7 @@ function advanceEpisodeStage(req, res, from) {
     return res.status(404).json({ ok: false, error: '未找到镜头' });
   }
 
+  const includeUnapproved = from === 'draft' && uid === undefined && onlyApproved === false;
   let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0;
   const time = nowTimeBJ();
   const shots = db.shots.map(shot => {
@@ -636,12 +702,12 @@ function advanceEpisodeStage(req, res, from) {
       return shot;
     }
     const approved = isReviewStageApproved(shot, from);
-    if (!approved) {
+    if (!approved && !includeUnapproved) {
       notApproved++;
       return shot;
     }
     const next = structuredClone(shot);
-    delete next.screeningForced;
+    if (includeUnapproved && !approved) next.screeningForced = true;
     if (target.key === 'done') {
       next.finalized = true;
     } else {
@@ -684,7 +750,7 @@ app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) =>
   const attachments = images === undefined ? (entry.images || []) : images;
   const oldImages = entry.images || [];
   if (!Array.isArray(attachments) || attachments.length > 50 || attachments.some(url =>
-    typeof url !== 'string' || (!oldImages.includes(url) && !/^\/comment-images\/cmt_[a-f0-9-]+\.[a-z0-9]+$/.test(url)))) {
+    typeof url !== 'string' || (!oldImages.includes(url) && !commentImageName(url)))) {
     return res.status(400).json({ ok: false, error: '意见附图无效' });
   }
   const oldText = entry.comment === historyStatusText(entry) ? '' : entry.comment;
@@ -948,6 +1014,98 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
   }
 });
 
+function commentImageName(url) {
+  const name = typeof url === 'string' ? url.match(COMMENT_IMAGE_URL)?.[1] : undefined;
+  return name && IMAGE_EXT.test(name) ? name : undefined;
+}
+
+function commentImageRoots() {
+  return [...new Set([
+    db.config.commentImageRoot, COMMENT_IMG_DIR, ...(db.config.commentImagePreviousRoots || [])
+  ].filter(Boolean).map(root => path.resolve(root)))];
+}
+
+function* commentImageLists(shot) {
+  for (const [stage, track] of reviewCells) {
+    const cell = reviewCell(shot, stage, track);
+    if (Array.isArray(cell?.latestImages)) yield [cell, 'latestImages'];
+    for (const entry of cell?.history || []) {
+      if (Array.isArray(entry?.images)) yield [entry, 'images'];
+    }
+  }
+}
+
+function cleanupArchivedCommentImages() {
+  const cutoff = Date.now() - COMMENT_IMAGE_RETENTION_MS;
+  const expired = new Set(db.archivedEpisodes
+    .filter(({ archivedAt }) => Date.parse(archivedAt) <= cutoff)
+    .map(({ episode }) => episode));
+  if (!expired.size) return;
+
+  const eligible = new Set();
+  const protectedNames = new Set();
+  const defaultEpisode = db.config.episode || 'EP401';
+  for (const shot of db.shots) {
+    const names = expired.has(shot.episode || defaultEpisode) ? eligible : protectedNames;
+    for (const [owner, field] of commentImageLists(shot)) {
+      for (const url of owner[field]) {
+        const name = commentImageName(url);
+        if (name) names.add(name);
+      }
+    }
+  }
+
+  const candidates = [...eligible].filter(name => !protectedNames.has(name));
+  if (!candidates.length) return;
+  const roots = commentImageRoots();
+  const availableRoots = roots.filter(root => {
+    try { return fs.statSync(root).isDirectory(); }
+    catch (error) {
+      console.warn('返修图片目录不可用，将重试：', root, error.code || error.message);
+      return false;
+    }
+  });
+  const cleaned = new Set();
+  for (const name of candidates) {
+    // Keep the attachment reference for a retry if a historical drive is unavailable.
+    let complete = availableRoots.length === roots.length;
+    for (const root of availableRoots) {
+      try {
+        const file = path.join(root, name);
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(file);
+      } catch (error) {
+        complete = false;
+        console.warn('返修图片清理失败，将重试：', root, name, error.code || error.message);
+      }
+    }
+    if (complete) cleaned.add('/comment-images/' + name);
+  }
+  if (!cleaned.size) return;
+
+  const shots = db.shots.map(shot => {
+    if (!expired.has(shot.episode || defaultEpisode)) return shot;
+    const hasCleaned = [...commentImageLists(shot)].some(([owner, field]) => owner[field].some(url => cleaned.has(url)));
+    if (!hasCleaned) return shot;
+    const next = structuredClone(shot);
+    for (const [owner, field] of commentImageLists(next)) {
+      owner[field] = owner[field].filter(url => !cleaned.has(url));
+    }
+    return next;
+  });
+  commitState({ ...db, shots });
+}
+
+function startCommentImageCleanup() {
+  const run = () => {
+    try { cleanupArchivedCommentImages(); }
+    catch (error) { console.warn('返修图片清理未完成，将重试：', error.message); }
+  };
+  run();
+  const timer = setInterval(run, COMMENT_IMAGE_CLEANUP_INTERVAL_MS);
+  timer.unref();
+  server.once('close', () => clearInterval(timer));
+}
+
 // 上传审核评论参考图
 const uploadComment = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4 } });
 app.post('/api/comment-image', requireUser, uploadComment.single('file'), (req, res) => {
@@ -955,7 +1113,13 @@ app.post('/api/comment-image', requireUser, uploadComment.single('file'), (req, 
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   if (!IMAGE_EXT.test(ext)) return res.status(400).json({ ok: false, error: '不支持的参考图类型' });
   const name = `cmt_${randomUUID()}${ext}`;
-  fs.writeFileSync(path.join(COMMENT_IMG_DIR, name), req.file.buffer);
+  const root = db.config.commentImageRoot || COMMENT_IMG_DIR;
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, name), req.file.buffer, { flag: 'wx' });
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: '主机无法保存返修图片：' + (error.code || error.message) });
+  }
   res.json({ ok: true, url: `/comment-images/${name}` });
 });
 
@@ -1117,6 +1281,7 @@ async function startServer() {
     }
     actualPort = server.address().port;
     console.log(`ReelSync: listening on port ${actualPort} (preferred: ${preferredPort}) · http://127.0.0.1:${actualPort} · http://${getLanIp()}:${actualPort}`);
+    startCommentImageCleanup();
     startDiscovery();
     return actualPort;
   }

@@ -65,7 +65,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/session', '/api/state', '/api/upload', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
+  '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -504,17 +504,21 @@ function renderEpisodeSidebar() {
   listEl.innerHTML = filteredEps.length === 0 ? `<div style="font-size:11px;color:var(--muted);text-align:center;padding:8px;">无匹配集数</div>` : filteredEps.map(ep => {
     const cnt = getEpShots(ep).length;
     const expanded = expandedEpisodes.has(ep);
+    const archive = db.archivedEpisodes?.find(item => item.episode === ep);
     return `<div>
       <div class="ep-item ${ep === cur ? 'active' : ''}">
         <button type="button" class="ep-toggle" aria-expanded="${expanded}" aria-label="${escapeHtml(ep)} 环节" onclick="toggleEpisodeStages(${inlineArg(ep)})">▸</button>
         <button type="button" class="ep-name mono" onclick="switchEpisode(${inlineArg(ep)})">${escapeHtml(ep)}</button>
         <span class="badge b-muted" style="padding:1px 5px;font-size:10px;">${cnt}</span>
+        ${archive ? '<span class="badge b-muted">已归档</span>' : ''}
         ${admin && eps.length > 1 ? `<button type="button" class="ep-delete" onclick="deleteEpisode(${inlineArg(ep)})" title="删除该集">✕</button>` : ''}
       </div>
       ${expanded ? `<div class="ep-stages">${STAGES.map(({ key, label }) => {
         const selected = ep === cur && episodeStage === key;
         return `<button type="button" aria-pressed="${selected}" onclick="switchEpisode(${inlineArg(ep)},${inlineArg(key)})">${label}</button>`;
-      }).join('')}</div>` : ''}
+      }).join('')}
+        ${admin && !IS_OFFLINE ? `<button type="button" onclick="setEpisodeArchived(${inlineArg(ep)}, ${!archive})">${archive ? '取消归档' : '归档该集'}</button>` : ''}
+      </div>` : ''}
     </div>`;
   }).join('');
 }
@@ -531,6 +535,12 @@ window.switchEpisode = (ep, stage = '') => {
   activeEpisode = ep;
   localStorage.setItem('reelsync_episode', ep);
   renderAll();
+};
+window.setEpisodeArchived = async (episode, archived) => {
+  if (!isAdmin() || IS_OFFLINE) return;
+  if (archived && !confirm('归档【' + episode + '】？归档满 20 天后将清理该集独有的返修图片。')) return;
+  const result = await writeReview('/api/episodes/archive', { episode, archived });
+  if (result) showToast(archived ? '集数已归档' : '已取消归档', episode);
 };
 window.deleteEpisode = (ep) => {
   if (!isAdmin()) return;
@@ -1607,10 +1617,56 @@ window.onShotContextMenu = (e, shotId) => {
   ctxTargetShots = [...selShots].filter(id => id !== '__NEW__');
   const m = document.getElementById('shotContextMenu');
   document.getElementById('ctxDeleteLabel').textContent = `删除选中的 ${ctxTargetShots.length} 个镜头`;
-  m.style.left = `${Math.min(e.clientX, window.innerWidth - 180)}px`;
-  m.style.top = `${Math.min(e.clientY, window.innerHeight - 60)}px`;
+  document.getElementById('btnCtxRenameShot').classList.toggle('hidden', ctxTargetShots.length !== 1);
   m.classList.remove('hidden');
+  m.style.left = Math.max(0, Math.min(e.clientX, window.innerWidth - m.offsetWidth)) + 'px';
+  m.style.top = Math.max(0, Math.min(e.clientY, window.innerHeight - m.offsetHeight)) + 'px';
 };
+const renameShotDialog = document.getElementById('renameShotDialog');
+const renameShotNumber = document.getElementById('renameShotNumber');
+let renameTarget = null;
+
+document.getElementById('btnCtxRenameShot').onclick = () => {
+  if (!isAdmin() || ctxTargetShots.length !== 1) return;
+  const episode = getActiveEpisode();
+  const shot = findShot(ctxTargetShots[0], episode);
+  if (!shot) return;
+  const parts = shot.id.match(/^(.*?)([0-9]+)([^0-9]*)$/);
+  if (!parts) return showToast('无法重命名镜头', '镜头号中没有可修改的数字编号');
+  const [, prefix, number, suffix] = parts;
+  renameTarget = { episode, id: shot.id, uid: shot.uid, prefix, width: number.length, suffix };
+  document.getElementById('renameShotPrefix').textContent = prefix;
+  document.getElementById('renameShotSuffix').textContent = suffix;
+  renameShotNumber.value = number;
+  renameShotNumber.setCustomValidity('');
+  renameShotDialog.showModal();
+  renameShotNumber.select();
+};
+document.getElementById('btnCancelRenameShot').onclick = () => renameShotDialog.close();
+renameShotNumber.oninput = () => renameShotNumber.setCustomValidity('');
+document.getElementById('renameShotForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!isAdmin() || !renameTarget) return;
+  const { episode, id, uid, prefix, width, suffix } = renameTarget;
+  const shot = findShot(id, episode);
+  if (!shot || shot.uid !== uid) {
+    renameShotDialog.close();
+    return showToast('无法重命名镜头', '镜头已更新，请重新选择');
+  }
+  const newId = prefix + renameShotNumber.value.padStart(width, '0') + suffix;
+  if (newId === id) return renameShotDialog.close();
+  if (getEpShots(episode).some(other => other.id.toLowerCase() === newId.toLowerCase())) {
+    renameShotNumber.setCustomValidity('当前集数已存在该镜头号');
+    return renameShotNumber.reportValidity();
+  }
+  shot.id = newId;
+  if (shot.ly.folder === id && !shot.ly.frames.length) shot.ly.folder = newId;
+  if (selectedTask?.episode === episode && selectedTask.shotId === id) closeDrawer();
+  clearCellSelection();
+  renameShotDialog.close();
+  if (await pushState()) showToast('镜头已重命名', id + ' → ' + newId);
+};
+
 document.getElementById('btnCtxDeleteShots').onclick = () => {
   const del = new Set(ctxTargetShots);
   const selected = new Set(getEpShots());
@@ -1707,6 +1763,8 @@ function renderManage() {
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
   document.getElementById('cfgImageRoot').value = db.config.imageRoot;
   document.getElementById('cfgLyRoot').value = db.config.lyRoot;
+  document.getElementById('commentImageRootSetting').classList.toggle('hidden', !hasPerm('manage'));
+  document.getElementById('cfgCommentImageRoot').value = db.config.commentImageRoot || '';
   const histInp = document.getElementById('cfgHistoryRoot');
   if (histInp) histInp.value = db.config.historyRoot || '';
   const epEl = document.getElementById('manageActiveEp');
@@ -1819,6 +1877,7 @@ document.getElementById('btnSaveConfig').onclick = () => {
   db.config.videoRoot = document.getElementById('cfgVideoRoot').value.trim();
   db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
   db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
+  if (hasPerm('manage')) db.config.commentImageRoot = document.getElementById('cfgCommentImageRoot').value.trim();
   db.config.historyRoot = (document.getElementById('cfgHistoryRoot')?.value || '').trim();
   db.config.episode = getActiveEpisode();
   pushState({ title: '目录配置已保存', body: `当前集数：${getActiveEpisode()}` });
@@ -1836,7 +1895,7 @@ document.getElementById('btnScanEpisodes').onclick = () => scanDirectory('/api/p
   videoRoot: document.getElementById('cfgVideoRoot').value.trim()
 }, result => `已识别集数：${result.episodes.join(', ')}`);
 document.getElementById('btnSyncLyEpisode').onclick = () => scanDirectory('/api/ly/sync', 'LY 拍屏同步', {
-  lyRoot: document.getElementById('cfgLyRoot').value.trim(), episode: getActiveEpisode()
+  episode: getActiveEpisode()
 }, result => `已同步 ${result.synced} 个镜头序列帧`);
 
 // 登录 / 注册切换 + 回车登录
@@ -1981,6 +2040,7 @@ document.getElementById('btnManualAddShot')?.addEventListener('click', manualAdd
 document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') manualAddShot(); });
 const advanceStageButton = document.getElementById('btnOpenAdvanceStage');
 const advanceStageDialog = document.getElementById('advanceStageDialog');
+const onlyApprovedStage = document.getElementById('onlyApprovedStage');
 
 function currentEpisodeStage() {
   const shots = getEpShots();
@@ -2007,6 +2067,8 @@ advanceStageButton.onclick = () => {
   document.getElementById('advanceStageTitle').textContent = `一键${target.label}`;
   const sourceLabel = STAGES.find(({ key }) => key === from).label;
   document.getElementById('advanceStageScope').textContent = `${episode} 将把符合条件的镜头从${sourceLabel}推进至${target.label}，并保留原环节的审核记录。`;
+  document.getElementById('onlyApprovedStageOption').classList.toggle('hidden', from !== 'draft');
+  onlyApprovedStage.checked = true;
   advanceStageDialog.showModal();
 };
 document.getElementById('btnCancelAdvanceStage').onclick = () => advanceStageDialog.close();
@@ -2017,7 +2079,9 @@ document.getElementById('advanceStageForm').onsubmit = async event => {
   const { episode, from } = advanceStageDialog.dataset;
   button.disabled = true;
   try {
-    const result = await writeReview('/api/reviews/advance-stage', { episode, from });
+    const result = await writeReview('/api/reviews/advance-stage', {
+      episode, from, onlyApproved: from !== 'draft' || onlyApprovedStage.checked
+    });
     if (!result) return;
     advanceStageDialog.close();
     showToast(result.feedback.title, result.feedback.body);
@@ -2093,6 +2157,7 @@ function renderAll() {
   if (!admin && selCol) clearCellSelection();
   document.getElementById('btnViewManage').classList.remove('hidden');
   document.getElementById('manualAddShotWrap')?.classList.toggle('hidden', !admin);
+  document.getElementById('btnSyncLyEpisode').classList.toggle('hidden', !admin || IS_OFFLINE);
   const pendingCnt = getUsers().filter(u => u.status === 'pending').length;
   const regBadge = document.getElementById('pendingRegBadge');
   if (regBadge) { regBadge.textContent = pendingCnt; regBadge.classList.toggle('hidden', pendingCnt === 0); }

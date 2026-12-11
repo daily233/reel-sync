@@ -122,7 +122,8 @@
     const index = reviewStages.findIndex(item => item.key === stage);
     return index >= 0 && hasStoredReviewStage(shot, stage)
       && reviewStages.slice(0, index).every(({ key }) =>
-        hasStoredReviewStage(shot, key) && isReviewStageApproved(shot, key));
+        hasStoredReviewStage(shot, key)
+        && (isReviewStageApproved(shot, key) || (key === 'draft' && shot.screeningForced === true)));
   }
 
   function prepareReviewStage(shot, from, to, setPending) {
