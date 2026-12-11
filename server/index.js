@@ -1,3 +1,4 @@
+const { normalizeShotStatuses } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -105,6 +106,7 @@ if (fs.existsSync(DB_FILE)) {
   if (!Array.isArray(saved.users)) saved.users = [];
   const loaded = { ...db, ...saved };
   if (!validState(loaded)) throw new Error('Invalid ReelSync database');
+  normalizeShotStatuses(loaded.shots);
   db = loaded;
   db.shots = db.shots.map(shot => shot.episode ? shot : { ...shot, episode: db.config.episode || 'EP401' });
   if (!db.users.some(u => u.id === builtinAdmin.id || u.phone === builtinAdmin.phone)) {
@@ -261,6 +263,7 @@ app.post('/api/state', (req, res) => {
     return res.status(409).json({ ok: false, error: '主机状态已更新，请重新提交本次操作' });
   }
 
+  normalizeShotStatuses(nextState.shots);
   const actorUser = (db.users || []).find(u => u.name === actor && u.status !== 'pending');
   const isAll = Boolean(actorUser?.perms?.all);
   const canManage = Boolean(isAll || actorUser?.perms?.manage);

@@ -107,7 +107,6 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .review-cell .review-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; }
 .review-cell .badge { max-width: 100%; white-space: normal; }
 .review-cell .comment-box { width: 100%; white-space: pre-wrap; }
-.review-cell .review-complete { padding: 8px; color: #34d399; }
 
 /* Sub-cards inside table */
 .sub-card { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px; cursor: pointer; transition: border-color 0.15s; }

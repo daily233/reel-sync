@@ -2,6 +2,8 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
+const { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel } = ReelStatus;
+
 let db = null;
 let currentRole = localStorage.getItem('reelsync_role') || '';
 let activePage = 'main';
@@ -67,6 +69,7 @@ function acceptState(state) {
     if (!deferredState || (state._rev || 0) >= (deferredState._rev || 0)) deferredState = state;
     return;
   }
+  normalizeShotStatuses(state.shots);
   db = state;
   if (window.reelDesktop?.syncAdminsCache) {
     const admins = db.users
@@ -217,23 +220,22 @@ function getActiveVfxKey(shot) {
 }
 function getCell(shot, sk, tk) { return tk === 'vfx' ? shot.vfx[sk] : shot.stages[sk][tk]; }
 
-function getStatusMeta(status, stageKey) {
-  if (status === 'rework') {
-    if (stageKey === 'screening') return { label: '审片修改', cls: 'b-orange' };
-    if (stageKey === 'director') return { label: '导审修改中', cls: 'b-fuchsia' };
-    return { label: '返修中', cls: 'b-red' };
-  }
-  const map = {
-    locked: { label: '待前置通过', cls: 'b-muted' },
-    todo: { label: '待制作', cls: 'b-blue' },
-    pending: { label: '待审核', cls: 'b-amber' },
-    wait_confirm: { label: '待确认', cls: 'b-cyan' },
-    director_review: { label: '导审', cls: 'b-purple' },
-    upscale_1080: { label: '升1080', cls: 'b-cyan' },
-    pending_1080: { label: '1080待审', cls: 'b-amber' },
-    approved: { label: '已完成', cls: 'b-green' }
-  };
-  return map[status] || map.locked;
+function recordStatusChange(cell, nextStatus, { user = currentRole, action = '状态变更', comment, version, images = [] } = {}) {
+  const fromStatus = statusCode(cell.status);
+  if (fromStatus === nextStatus) return false;
+  const transition = { fromStatus, toStatus: nextStatus };
+  cell.status = nextStatus;
+  cell.history ??= [];
+  cell.history.push({
+    time: nowTimeBJ(), user, action, ...transition, ...(version == null ? {} : { version }),
+    comment: comment ?? historyStatusText(transition), images
+  });
+  return true;
+}
+
+function reviewNotification(shotId, trackKey, status, message) {
+  if (getStatusMeta(status).queue !== 'review') return null;
+  return { title: `新审核待办 → ${getReviewer(trackKey)}`, body: `${shotId} · ${getStatusMeta(status).label}${message ? ` · ${message}` : ''}` };
 }
 
 function createEmptyStages() {
@@ -398,21 +400,21 @@ function renderMasterTable() {
       : `<div style="min-height:22px;" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')">${escapeHtml(shot.vidAssignee || '')}${vfxSame ? '<div style="margin-top:2px;"><span class="badge b-amber" style="font-size:10px;padding:1px 5px;">✨兼特效</span></div>' : ''}${vfxDiff ? `<div style="margin-top:2px;color:#fbbf24;font-size:10px;">✨${escapeHtml(shot.vfxAssignee)}</div>` : ''}</div>`;
 
     const renderSub = (tk) => {
-      if (ak === 'done') return `<div class="review-complete">✅ 导审通过</div>`;
-      const cell = shot.stages[ak][tk], meta = getStatusMeta(cell.status, ak);
-      const stClick = (admin && tk === 'video') ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(ak)},'video')" title="点击切换状态" style="cursor:pointer;"` : '';
-      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(ak)},${inlineArg(tk)})">
+      const stage = ak === 'done' ? 'director' : ak;
+      const cell = shot.stages[stage][tk], meta = getStatusMeta(cell.status);
+      const stClick = (admin && tk === 'video') ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(stage)},'video')" title="点击切换状态" style="cursor:pointer;"` : '';
+      return `<div class="sub-card ${tk === 'image' && cell.escalatedFromVideo ? 'alert-red' : ''}" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(tk)})">
         <div class="review-status"><span class="badge ${meta.cls}" ${stClick}>${meta.label}${admin && tk === 'video' ? ' ▾' : ''}</span></div>
         ${cell.latestComment ? `<div class="comment-box">${escapeHtml(cell.latestComment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
       </div>`;
     };
 
     const collapsedVfx = vfxDone
-      ? `<details style="margin-bottom:6px;border:1px solid rgba(245,158,11,0.35);border-radius:6px;background:rgba(245,158,11,0.06);font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;">✨ 特效意见（已通过 · 点击展开/折叠）</summary><div onclick="openTaskDrawer(${inlineArg(shot.id)},'director','vfx')" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${escapeHtml(shot.vfx.director.latestComment || shot.vfx.draft.latestComment || '特效已通过')}${renderThumbStrip(shot.vfx.director.latestImages)}</div></details>` : '';
+      ? `<details style="margin-bottom:6px;border:1px solid rgba(245,158,11,0.35);border-radius:6px;background:rgba(245,158,11,0.06);font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;">✨ 特效意见（${getStatusMeta('approved').label} · 点击展开/折叠）</summary><div onclick="openTaskDrawer(${inlineArg(shot.id)},'director','vfx')" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${escapeHtml(shot.vfx.director.latestComment || shot.vfx.draft.latestComment || `特效${getStatusMeta('approved').label}`)}${renderThumbStrip(shot.vfx.director.latestImages)}</div></details>` : '';
 
     const vidReviewCell = vfxInProg
       ? (() => {
-          const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status, vfxAk);
+          const vc = shot.vfx[vfxAk], vm = getStatusMeta(vc.status);
           const vstClick = admin ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')" title="点击切换状态" style="cursor:pointer;"` : '';
           return `<div class="sub-card alert-amber" onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(vfxAk)},'vfx')"><div class="review-status"><span style="color:#fbbf24;font-weight:600;">特效·${vfxAk === 'draft' ? '初稿' : '导审'}</span><span class="badge ${vm.cls}" ${vstClick}>${vm.label}${admin ? ' ▾' : ''}</span></div>${vc.latestComment ? `<div class="comment-box">${escapeHtml(vc.latestComment)}${renderThumbStrip(vc.latestImages)}</div>` : ''}</div>`;
         })()
@@ -630,7 +632,7 @@ function renderDrawer() {
   }
 
   const { stageKey, trackKey } = selectedTask;
-  const cell = getCell(shot, stageKey, trackKey), meta = getStatusMeta(cell.status, stageKey);
+  const cell = getCell(shot, stageKey, trackKey), meta = getStatusMeta(cell.status);
   const assignee = getAssignee(shot, trackKey), reviewer = getReviewer(trackKey);
   const canUp = isAdmin() || assignee === currentRole, canRev = canReviewTrack(trackKey);
 
@@ -639,7 +641,17 @@ function renderDrawer() {
   lyPane.classList.toggle('hidden', !compareMode); if (compareMode) drawLyCanvas(shot);
 
   document.getElementById('dwStageLabel').textContent = `${trackKey === 'image' ? '图片' : (trackKey === 'vfx' ? '✨ 特效' : '视频')} · ${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}`;
-  document.getElementById('dwStatusBadge').innerHTML = `<span class="badge ${meta.cls}">${meta.label}</span>`;
+  const statusBadge = document.getElementById('dwStatusBadge');
+  statusBadge.innerHTML = `<span class="badge ${meta.cls}">${meta.label}</span>`;
+  if (trackKey !== 'image' && isAdmin()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `badge ${meta.cls}`;
+    button.textContent = `${meta.label} ▾`;
+    button.title = '切换状态';
+    button.onclick = event => openStatusPicker(event, shot.id, stageKey, trackKey, selectedTask.episode);
+    statusBadge.replaceChildren(button);
+  }
   document.getElementById('dwAssigneeInfo').textContent = `制作：${assignee} ｜ 审核：${reviewer}`;
   document.getElementById('dwPathBar').textContent = trackKey === 'image'
     ? `${db.config.imageRoot}\\${shot.imgAssignee}\\${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}\\${shot.id}_1.png（同版覆盖）`
@@ -800,7 +812,7 @@ function renderDrawer() {
   };
 
   const panel = document.getElementById('dwActionPanel');
-  if (cell.status === 'todo' || cell.status === 'rework') {
+  if (meta.queue === 'production') {
     panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${escapeHtml(assignee || '制作人')} 或审核人可上传</div>` : `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;"><span style="font-size:11px;color:var(--muted);">直接拖文件到上方预览区，或 <a href="#" id="dropZone" style="color:#60a5fa;">点击选文件</a></span><input id="fileInput" type="file" ${trackKey === 'image' ? 'multiple accept="image/*"' : 'accept="video/*"'} class="hidden" /><span style="color:#34d399;font-size:11px;">${stagedFiles.length ? `已选 ${stagedFiles.length} 个文件` : ""}</span></div></div>
       ${stagedFiles.length ? `<button id="btnClearStaged" style="color:#f87171;">🗑 清空已选文件</button>` : ''}
@@ -848,7 +860,6 @@ function renderDrawer() {
             throw new Error('任务状态已变更，请刷新后重新提交');
           }
           currentCell.version = nextVer;
-          currentCell.status = 'pending';
           if (trackKey === 'image') currentCell.escalatedFromVideo = false;
           currentCell.files = uploadedFiles;
           if (!Array.isArray(currentCell.versions)) currentCell.versions = [];
@@ -857,9 +868,10 @@ function renderDrawer() {
           const message = note || `已归档 ${uploadedFiles.map(x => x.name).join(', ')}`;
           currentCell.latestComment = `${assignee || actor}：${message}`;
           currentCell.latestImages = [];
-          currentCell.history.push({ time: nowTimeBJ(), user: assignee || actor, action: `提交 V${nextVer}`, version: nextVer, comment: message, images: [] });
+          const submittedStatus = originalStatus === 'upscale_1080' ? 'pending_1080' : 'pending';
+          recordStatusChange(currentCell, submittedStatus, { user: actor, action: `提交 V${nextVer}`, version: nextVer, comment: message });
           if (selectedTask === task) { stagedFiles = []; viewingVersionIdx = null; }
-          const saved = await pushState({ title: `新审核待办 → ${reviewer}`, body: `${assignee || actor} 提交了 ${shot.id} (V${nextVer})` });
+          const saved = await pushState(reviewNotification(shot.id, trackKey, submittedStatus, `${assignee || actor} 提交了 V${nextVer}`));
           if (!saved) return;
 
           const localDir = (localStorage.getItem('reelsync_local_img_dir') || '').trim();
@@ -892,7 +904,7 @@ function renderDrawer() {
         }
       };
     }
-  } else if (['pending', 'director_review', 'pending_1080'].includes(cell.status)) {
+  } else if (meta.queue === 'review' && cell.status !== 'wait_confirm') {
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#fbbf24;">⏳ 等待 ${escapeHtml(reviewer)} 审核</div>` : `
       ${trackKey === 'vfx' && stageKey === 'director' ? `<div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:#fbbf24;">✨ 特效通过后推送给：</span><select id="vfxNextMaker">${getVidMakers().map(u => `<option value="${escapeHtml(u)}" ${u === shot.vidAssignee ? 'selected' : ''}>${escapeHtml(u)}</option>`).join('')}</select></div>` : ''}
       <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见（支持 Ctrl+V 粘贴截图）..."></textarea>
@@ -930,11 +942,11 @@ function renderDrawer() {
         if (pushLy) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg || '动画需修改'; }
         if (defer && msg) { shot.deferredIssues = shot.deferredIssues || []; shot.deferredIssues.push({ id: Date.now(), targetStage: defer, from: reviewer, text: msg, resolved: false }); }
         if (!approve) {
-          cell.status = 'rework'; cell.latestComment = `${reviewer}：${msg || '请修改'}`; cell.latestImages = imgs;
-          cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '打回返修', comment: msg || '请修改', images: imgs });
+          cell.latestComment = `${reviewer}：${msg || '请修改'}`; cell.latestImages = imgs;
+          recordStatusChange(cell, 'rework', { action: '打回返修', comment: msg || '请修改', images: imgs });
         } else {
-          cell.status = 'approved'; cell.latestComment = `${reviewer}：${msg || '通过'}`; cell.latestImages = imgs;
-          cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '审核通过', comment: msg || '通过', images: imgs });
+          cell.latestComment = `${reviewer}：${msg || '通过'}`; cell.latestImages = imgs;
+          recordStatusChange(cell, 'approved', { action: '审核通过', comment: msg || '通过', images: imgs });
           if (trackKey === 'vfx' && stageKey === 'draft') shot.vfx.director.status = 'todo';
           else if (trackKey === 'vfx' && stageKey === 'director') { shot.vidAssignee = document.getElementById('vfxNextMaker')?.value || shot.vidAssignee; shot.stages.draft.video.status = 'todo'; closeDrawer(); }
           else if (trackKey === 'image' && shot.stages[stageKey].video.status === 'locked') shot.stages[stageKey].video.status = 'todo';
@@ -947,7 +959,7 @@ function renderDrawer() {
             closeDrawer();
           }
         }
-        await pushState({ title: approve ? '审核通过' : '打回返修', body: `${shot.id} ${approve ? '已通过' : '已打回给 ' + assignee}` });
+        await pushState({ title: approve ? '审核通过' : '打回返修', body: `${shot.id} · ${getStatusMeta(cell.status).label}${approve ? '' : ` · 已打回给 ${assignee}`}` });
       };
       document.getElementById('btnReject').onclick = () => doRev(false);
       document.getElementById('btnApprove').onclick = () => doRev(true);
@@ -972,25 +984,32 @@ function renderDrawer() {
     }
   } else if (cell.status === 'approved' && canRev) {
     panel.innerHTML = `
-      <div style="color:#34d399;font-weight:600;">✅ 已通过（审核人可随时撤回继续返修）：</div>
+      <div style="color:#34d399;font-weight:600;">✅ ${meta.label}（审核人可随时撤回继续返修）：</div>
       <textarea id="dwReopenNote" rows="2" placeholder="填写新意见..."></textarea>
       <button id="btnReopen" class="btn-danger">↩ 撤回通过并继续返修（→ ${escapeHtml(assignee)}）</button>
     `;
     document.getElementById('btnReopen').onclick = async () => {
       const msg = document.getElementById('dwReopenNote').value.trim() || '继续返修';
-      cell.status = 'rework'; cell.latestComment = `${reviewer}：${msg}`;
-      cell.history.push({ time: nowTimeBJ(), user: reviewer, action: '撤回通过·继续返修', comment: msg, images: [] });
+      cell.latestComment = `${reviewer}：${msg}`;
+      recordStatusChange(cell, 'rework', { action: '撤回通过·继续返修', comment: msg });
       await pushState({ title: '撤回返修', body: `${shot.id} 已重新推送给 ${assignee}` });
     };
   } else {
-    panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${cell.status === 'approved' ? '✅ 已通过' : '🔒 待前置通过'}</div>`;
+    panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${meta.label}</div>`;
   }
 
   const revHist = (cell.history || []).slice().reverse();
-  document.getElementById('dwHistoryList').innerHTML = revHist.length === 0 ? `<div style="text-align:center;color:var(--muted);">暂无记录</div>` : revHist.map((h, i) => i === 0
-    ? `<div style="padding:10px;border-radius:8px;border:2px solid var(--primary);background:rgba(59,130,246,0.1);"><div style="font-weight:700;color:#60a5fa;display:flex;justify-content:space-between;"><span>📌 最新意见 · ${escapeHtml(h.user)}（${escapeHtml(h.action)}）</span><span>${escapeHtml(h.time)}</span></div><div style="font-size:14px;font-weight:600;margin-top:4px;">${escapeHtml(h.comment)}</div>${renderThumbStrip(h.images)}</div>`
-    : `<div style="padding:7px;border-radius:6px;border:1px solid var(--border);opacity:0.75;"><div style="display:flex;justify-content:space-between;font-size:11px;"><span>${escapeHtml(h.user)} · ${escapeHtml(h.action)}</span><span>${escapeHtml(h.time)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(h.comment)}</div>${renderThumbStrip(h.images)}</div>`
-  ).join('');
+  document.getElementById('dwHistoryList').innerHTML = revHist.length ? revHist.map((entry, i) => {
+    const transition = historyStatusText(entry);
+    const comment = entry.comment === transition ? '' : entry.comment;
+    const style = i === 0 ? 'padding:10px;border:2px solid var(--primary);background:rgba(59,130,246,0.1);'
+      : 'padding:7px;border:1px solid var(--border);';
+    return `<div style="${style}border-radius:8px;">
+      <div style="display:flex;justify-content:space-between;gap:6px;"><span>${escapeHtml(entry.user)} · ${escapeHtml(historyActionLabel(entry.action))}</span><span>${escapeHtml(entry.time)}</span></div>
+      ${transition ? `<div style="font-weight:600;color:#60a5fa;">${escapeHtml(transition)}</div>` : ''}
+      ${comment ? `<div style="margin-top:2px;">${escapeHtml(comment)}</div>` : ''}${renderThumbStrip(entry.images)}
+    </div>`;
+  }).join('') : '暂无记录';
   drawReviewCanvas();
 }
 
@@ -1099,25 +1118,23 @@ function renderTodoFloat() {
   const items = [];
   const shots = IS_TODO_ONLY ? db.shots : db.shots.filter(shot => !hasShotFilters() || ((shot.episode || db.config.episode) === getActiveEpisode() && matchesShotFilters(shot)));
   shots.forEach(s => {
-    const first = items.length;
+    const episode = s.episode || db.config.episode || 'EP401';
     const ak = getActiveStageKey(s);
-    if (s.ly.animFixState === 'wait_img_reviewer' && hasPerm('imgReview')) items.push({ shotId: s.id, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
-    if (s.hasVfx) {
-      const vk = getActiveVfxKey(s);
-      if (vk !== 'done') {
-        const vc = s.vfx[vk];
-        if ((vc.status === 'todo' || vc.status === 'rework') && getAssignee(s, 'vfx') === currentRole) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效·${vk === 'draft' ? '初稿' : '导审'}`, sub: vc.latestComment || '待上传' });
-        if (['pending', 'director_review', 'pending_1080'].includes(vc.status) && canReviewTrack('vfx')) items.push({ shotId: s.id, sk: vk, tk: 'vfx', label: `✨ 特效待审核`, sub: vc.latestComment || '点击审核' });
-      }
-    }
+    if (s.ly.animFixState === 'wait_img_reviewer' && hasPerm('imgReview')) items.push({ shotId: s.id, episode, type: 'ly', label: '🟠 拍屏待图审确认', sub: s.ly.animFixNote });
+    const addTask = (sk, tk, label) => {
+      const cell = getCell(s, sk, tk);
+      const { label: statusLabel, queue } = getStatusMeta(cell.status);
+      const needsProduction = queue === 'production' && getAssignee(s, tk) === currentRole;
+      const needsReview = queue === 'review' && canReviewTrack(tk);
+      if (!needsProduction && !needsReview) return;
+      items.push({ shotId: s.id, episode, sk, tk, label: `${label}（${statusLabel}）`, sub: cell.latestComment || (needsReview ? '点击审核' : '待上传') });
+    };
+    const vk = s.hasVfx ? getActiveVfxKey(s) : 'done';
+    if (vk !== 'done') addTask(vk, 'vfx', '✨ 特效');
     if (ak !== 'done') {
-      ['image', 'video'].forEach(tk => {
-        const c = s.stages[ak][tk];
-        if ((c.status === 'todo' || c.status === 'rework') && getAssignee(s, tk) === currentRole) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '待上传' });
-        if (['pending', 'wait_confirm', 'director_review', 'pending_1080'].includes(c.status) && canReviewTrack(tk)) items.push({ shotId: s.id, sk: ak, tk, label: `${tk === 'image' ? '🖼 图片' : '🎬 视频'}（${getStatusMeta(c.status, ak).label}）`, sub: c.latestComment || '点击审核' });
-      });
+      addTask(ak, 'image', '🖼 图片');
+      addTask(ak, 'video', '🎬 视频');
     }
-    for (let i = first; i < items.length; i++) items[i].episode = s.episode || db.config.episode || 'EP401';
   });
   document.getElementById('todoFloatBadge').textContent = items.length;
   document.getElementById('todoFloatRole').textContent = `(${currentRole})`;
@@ -1822,12 +1839,13 @@ if (_pfxInp) {
   const savedPfx = localStorage.getItem('reelsync_shot_prefix');
   if (savedPfx) _pfxInp.value = savedPfx;
 }
+const reviewStatusOptions = Object.entries(statuses).map(([key, meta]) => [key, meta.label]);
 const filterGroups = {
   vfx: [[['yes', '✨ 含特效'], ['no', '普通镜头']]],
   ly: [[['fix', '需返修/待确认'], ['ok', '正常']]],
   stage: [[...STAGES.map(({ key, label }) => [key, label]), ['done', '已完成']]],
-  imgComment: [[['has', '有意见'], ['none', '无意见']], [['approved', '已通过'], ['unapproved', '未通过'], ['rework', '返修/退回']]],
-  vidComment: [[['has', '有意见'], ['none', '无意见']], [['approved', '已通过'], ['unapproved', '未通过'], ['rework', '返修/退回']]]
+  imgComment: [[['has', '有意见'], ['none', '无意见']], reviewStatusOptions],
+  vidComment: [[['has', '有意见'], ['none', '无意见']], reviewStatusOptions]
 };
 const excludedOptions = new Map();
 
@@ -1850,8 +1868,8 @@ function matchesShotFilters(shot) {
   const stage = getActiveStageKey(shot);
   const review = track => {
     const cell = shot.stages[stage === 'done' ? 'director' : stage][track];
-    const rework = ['rework', 'wait_confirm'].includes(cell.status) || Boolean(cell.escalatedFromVideo);
-    return [cell.latestComment ? 'has' : 'none', rework ? 'rework' : cell.status === 'approved' ? 'approved' : 'unapproved'];
+    const status = statusCode(cell.status);
+    return [cell.latestComment ? 'has' : 'none', Object.hasOwn(statuses, status) ? status : 'locked'];
   };
   const makers = [shot.vidAssignee || ''];
   if (shot.hasVfx && shot.vfxAssignee) makers.push(shot.vfxAssignee);
@@ -1975,38 +1993,27 @@ window.removeLyMark = (shotId, frame) => {
   }
 })();
 
-// ==================== v1.5.2 视频/特效状态角标快捷切换 ====================
-const QUICK_STATUSES = [
-  ['todo', '待制作'],
-  ['pending', '待审'],
-  ['rework', '返修'],
-  ['director_review', '导审'],
-  ['upscale_1080', '升1080'],
-  ['pending_1080', '1080待审'],
-  ['approved', '已完成']
-];
-window.openStatusPicker = (e, shotId, sk, tk) => {
+const QUICK_STATUSES = ['todo', 'pending', 'rework', 'director_review', 'upscale_1080', 'pending_1080', 'approved'];
+window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiveEpisode()) => {
   if (!isAdmin()) return;
-  e.preventDefault(); e.stopPropagation();
+  event.preventDefault(); event.stopPropagation();
   const menu = document.getElementById('makerPickerMenu');
-  if (!menu) return;
-  menu.innerHTML = QUICK_STATUSES.map(([val, label]) =>
-    `<button onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(sk)},${inlineArg(tk)},${inlineArg(val)})" style="width:100%;text-align:left;border:none;background:transparent;">${escapeHtml(label)}</button>`
+  const shot = findShot(shotId, episode);
+  if (!menu || !shot) return;
+  const cell = getCell(shot, stageKey, trackKey);
+  if (!cell) return;
+  menu.innerHTML = QUICK_STATUSES.map(status =>
+    `<button ${cell.status === status ? 'disabled aria-current="true"' : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)})" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status).label}</button>`
   ).join('');
-  menu.style.left = Math.min(e.clientX, window.innerWidth - 140) + 'px';
-  menu.style.top = Math.min(e.clientY + 6, window.innerHeight - 240) + 'px';
+  menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 140)) + 'px';
+  menu.style.top = Math.max(0, Math.min(event.clientY + 6, window.innerHeight - 260)) + 'px';
   menu.classList.remove('hidden');
 };
-window.setQuickStatus = (shotId, sk, tk, nextStatus) => {
-  const shot = findShot(shotId);
-  const cell = shot ? getCell(shot, sk, tk) : null;
-  if (cell) {
-    cell.status = nextStatus;
-    const notifyMap = { pending: '待审', director_review: '导审', pending_1080: '1080待审' };
-    const notify = notifyMap[nextStatus]
-      ? { title: `新审核待办 → ${getReviewer(tk)}`, body: `${shotId} 状态已切换为【${notifyMap[nextStatus]}】，请审核` }
-      : null;
-    pushState(notify);
-  }
+window.setQuickStatus = (shotId, stageKey, trackKey, nextStatus, episode = getActiveEpisode()) => {
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
+  if (!isAdmin() || !QUICK_STATUSES.includes(nextStatus)) return;
+  const shot = findShot(shotId, episode);
+  const cell = shot && getCell(shot, stageKey, trackKey);
+  if (!cell || !recordStatusChange(cell, nextStatus)) return;
+  return pushState(reviewNotification(shotId, trackKey, nextStatus));
 };
