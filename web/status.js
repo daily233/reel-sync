@@ -60,7 +60,41 @@
     return aliases.has(action) ? getStatusMeta(action).label : action;
   }
 
-  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel };
+  function syncStageReviews(previous, shot, actor, time) {
+    for (const key of ['screening', 'director']) {
+      const before = previous.stages?.[key];
+      const stage = shot.stages?.[key];
+      if (!before?.image || !before.video || !stage?.image || !stage.video) continue;
+      const { image, video } = stage;
+      const imageHistory = image.history || [];
+      const newImageRework = image.status === 'rework' && (before.image.status !== 'rework'
+        || (imageHistory.length > (before.image.history?.length || 0) && imageHistory.at(-1)?.toStatus === 'rework'));
+      if (newImageRework) {
+        const linkedRework = video.status === 'rework'
+          && (video.history?.length || 0) > (before.video.history?.length || 0)
+          && video.history.at(-1)?.action === '联动返修';
+        if (linkedRework) continue;
+        const comment = '氛围帧有返修';
+        video.latestComment = [...new Set([comment, ...(video.latestComment || '').split('\n').filter(Boolean)])].join('\n');
+        (video.history ??= []).push({
+          time, user: actor || '系统', action: '联动返修', comment,
+          fromStatus: video.status, toStatus: 'rework', version: video.version
+        });
+        video.status = 'rework';
+      } else if (video.status === 'approved' && before.video.status !== 'approved' && image.status !== 'approved') {
+        const comment = '视频通过，氛围帧同步通过';
+        (image.history ??= []).push({
+          time, user: actor || '系统', action: '联动通过', comment,
+          fromStatus: image.status, toStatus: 'approved', version: image.version
+        });
+        image.status = 'approved';
+        image.escalatedFromVideo = false;
+        image.latestComment = comment;
+      }
+    }
+  }
+
+  const api = { statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

@@ -1,4 +1,4 @@
-const { normalizeShotStatuses } = require('../web/status');
+const { normalizeShotStatuses, syncStageReviews } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -273,6 +273,7 @@ app.post('/api/state', (req, res) => {
 
   const defEp = db.config?.episode || 'EP401';
   const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
+  const oldMap = new Map(db.shots.map(shot => [shotKey(shot), shot]));
 
   // 1. 权限保护：非管理员/组长禁止篡改配置、周期、人员权限及删增镜头
   if (actorUser && !isLeaderOrAdmin) {
@@ -309,7 +310,6 @@ app.post('/api/state', (req, res) => {
     serverPending.forEach(pu => {
       if (!nextState.users.some(u => u.id === pu.id || u.phone === pu.phone)) nextState.users.push(pu);
     });
-    const oldMap = new Map((db.shots || []).map(s => [shotKey(s), s]));
     (nextState.shots || []).forEach(ns => {
       const os = oldMap.get(shotKey(ns));
       if (!os) return;
@@ -330,6 +330,10 @@ app.post('/api/state', (req, res) => {
   }
 
   nextState.shots = nextState.shots.map(shot => shot.episode ? shot : { ...shot, episode: defEp });
+  for (const shot of nextState.shots) {
+    const previous = oldMap.get(shotKey(shot));
+    if (previous && previous !== shot) syncStageReviews(previous, shot, actor, nowTimeBJ());
+  }
   commitState(nextState);
   if (notify) broadcast('notify', notify);
   res.json({ ok: true, rev: db._rev });

@@ -70,6 +70,19 @@ button:disabled, select:disabled, input:disabled { opacity: 0.55; cursor: not-al
 }
 .ep-item:hover { border-color: var(--primary); }
 .ep-item.active { background: rgba(59,130,246,0.2); border-color: var(--primary); color: #60a5fa; }
+.ep-item button { border: 0; padding: 2px; background: transparent; color: inherit; }
+.ep-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-toggle { transition: transform 0.15s; }
+.ep-toggle[aria-expanded="true"] { transform: rotate(90deg); }
+.ep-item .ep-delete { color: #f87171; }
+.ep-stages { display: grid; gap: 3px; margin: 4px 0 4px 18px; }
+.ep-stages button { text-align: left; padding: 4px 8px; }
+.ep-stages button[aria-pressed="true"] { border-color: var(--primary); color: #93c5fd; background: rgba(59,130,246,0.2); }
+.master-table tr.stage-complete > td { border-block: 2px solid #34d399; background-color: rgba(52,211,153,0.08); }
+.master-table tr.stage-complete > td:first-child { border-left: 2px solid #34d399; }
+.master-table tr.stage-complete > td:last-child { border-right: 2px solid #34d399; }
+.stage-advance, .stage-waiting { display: block; margin-top: 5px; font-size: 11px; color: #6ee7b7; }
+.stage-advance { padding: 3px 6px; border-color: #34d399; white-space: normal; }
 .main-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
