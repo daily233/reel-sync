@@ -111,11 +111,18 @@
     return cells?.video?.status === 'approved';
   }
 
-  function hasReviewStageStarted(shot, stage) {
+  function hasStoredReviewStage(shot, stage) {
     if (stage === 'done') return shot?.finalized === true;
     const cells = shot?.stages?.[stage];
     return Boolean(cells?.image && cells.video
       && (stage === 'draft' || cells.image.status !== 'locked' || cells.video.status !== 'locked'));
+  }
+
+  function hasReviewStageStarted(shot, stage) {
+    const index = reviewStages.findIndex(item => item.key === stage);
+    return index >= 0 && hasStoredReviewStage(shot, stage)
+      && reviewStages.slice(0, index).every(({ key }) =>
+        hasStoredReviewStage(shot, key) && isReviewStageApproved(shot, key));
   }
 
   function prepareReviewStage(shot, from, to, setPending) {
@@ -149,7 +156,7 @@
     return name || '未分配';
   }
 
-  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, isReviewStageApproved, hasReviewStageStarted, prepareReviewStage };
+  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, isReviewStageApproved, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

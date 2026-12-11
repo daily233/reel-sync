@@ -243,3 +243,15 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .advance-stage-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 .drawer-rework-choices { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border: 1px solid var(--border); border-radius: 6px; }
+
+html { scrollbar-gutter: stable; }
+html.drawer-open { overflow: hidden; }
+html.drawer-open .table-wrap { overflow: hidden; }
+.drawer-body { overscroll-behavior: contain; }
+
+#lyPlayer { position: relative; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); background: #000; }
+#lyFullscreenDialog { width: min(96vw, calc((100dvh - 64px) * 16 / 9)); max-width: none; padding: 0; border: 0; background: transparent; color: var(--text); }
+#lyFullscreenDialog::backdrop { background: rgba(0, 0, 0, 0.9); }
+#lyFullscreenDialog #btnLyFullscreen { display: none; }
+#btnCloseLyFullscreen { position: absolute; top: 8px; right: 8px; z-index: 1; }
+#btnLyDragFrame { cursor: grab; font-size: 11px; padding: 2px 6px; }

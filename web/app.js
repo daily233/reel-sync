@@ -311,6 +311,22 @@ function latestReviewComment(cell) {
   if (entry?.action?.startsWith('提交 V') && entry.comment && text.endsWith(`：${entry.comment}`)) return entry.comment;
   return text;
 }
+function getReviewLineage(shot, stage, track) {
+  if (track === 'vfx') return [{ stage, cell: getCell(shot, stage, track) }];
+  const index = STAGES.findIndex(item => item.key === stage);
+  return STAGES.slice(0, index + 1)
+    .filter(({ key }) => hasReviewStageStarted(shot, key))
+    .map(({ key }) => ({ stage: key, cell: getCell(shot, key, track) }));
+}
+function getReviewPreview(shot, stage, track) {
+  const lineage = getReviewLineage(shot, stage, track);
+  return lineage.findLast(({ cell }) => latestReviewComment(cell) || cell.latestImages?.length)?.cell
+    || getCell(shot, stage, track);
+}
+function isHandedOff(shot, stage) {
+  const next = STAGES[STAGES.findIndex(item => item.key === stage) + 1];
+  return Boolean(next && hasReviewStageStarted(shot, next.key));
+}
 function getReviewer(tk) { return tk === 'image' ? '图片组长' : '视频组长'; }
 function getActiveStageKey(shot) {
   return STAGES.findLast(({ key }) => hasReviewStageStarted(shot, key))?.key || 'draft';
@@ -565,7 +581,8 @@ function renderMasterTable() {
     const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">🔴 拍屏返修</span>' : (shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">🟠 待图审确认</span>' : '<span style="color:var(--muted);">正常</span>');
 
     const vfxAk = shot.hasVfx ? getActiveVfxKey(shot) : 'done';
-    const vfxInProg = ak === 'draft' && shot.hasVfx && vfxAk !== 'done';
+    const handedOff = ak !== 'done' && isHandedOff(shot, ak);
+    const vfxInProg = ak === 'draft' && !handedOff && shot.hasVfx && vfxAk !== 'done';
     const vfxDone = shot.hasVfx && vfxAk === 'done';
     const vfxMaker = getAssignee(shot, 'vfx');
     const vfxLabel = vfxMaker ? (shot.vfxAssignee == null ? `${vfxMaker}（跟随混制）` : vfxMaker) : '未分配';
@@ -580,19 +597,21 @@ function renderMasterTable() {
 
     const renderSub = (track, stage = displayedReviewStage(shot), title = '') => {
       const cell = getCell(shot, stage, track);
-      const status = statusCode(cell.status), meta = getStatusMeta(status);
-      const comment = latestReviewComment(cell);
-      const hasComment = Boolean(comment || cell.latestImages?.length);
-      const collapsible = hasComment && ['upscale_1080', 'pending_1080', 'approved'].includes(status);
-      const previewKey = JSON.stringify([shot.uid || shot.id, stage, track, status]);
+      const status = handedOff && track !== 'vfx' ? 'approved' : statusCode(cell.status);
+      const meta = getStatusMeta(status);
+      const preview = getReviewPreview(shot, stage, track);
+      const comment = latestReviewComment(preview);
+      const hasComment = Boolean(comment || preview.latestImages?.length);
+      const collapsible = ak !== 'done' && hasComment && ['upscale_1080', 'pending_1080', 'approved'].includes(status);
+      const previewKey = JSON.stringify([shot.uid || shot.id, ak, stage, track, status, handedOff]);
       const expanded = !collapsible || expandedComments.has(previewKey);
-      const picker = admin && track !== 'image';
+      const picker = admin && track !== 'image' && !handedOff;
       const stClick = picker ? `onclick="event.stopPropagation();openStatusPicker(event,${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(track)})" title="点击切换状态" style="cursor:pointer;"` : '';
       return `<div class="sub-card status-frame ${meta.cls}" ${collapsible ? `data-review-preview="${escapeHtml(previewKey)}"` : ''} onclick="openTaskDrawer(${inlineArg(shot.id)},${inlineArg(stage)},${inlineArg(track)})">
         <div class="review-status">${title}<span class="badge ${meta.cls}" ${stClick}>${meta.label}${picker ? ' ▾' : ''}</span>
           ${collapsible ? `<button type="button" class="review-preview-toggle" aria-expanded="${expanded}" onclick="toggleReviewPreview(event)">${expanded ? '收起意见' : '展开意见'}</button>` : ''}
         </div>
-        ${hasComment ? `<div class="comment-box" ${expanded ? '' : 'hidden'}>${escapeHtml(comment)}${renderThumbStrip(cell.latestImages)}</div>` : ''}
+        ${hasComment ? `<div class="comment-box" ${expanded ? '' : 'hidden'}>${escapeHtml(comment)}${renderThumbStrip(preview.latestImages)}</div>` : ''}
       </div>`;
     };
 
@@ -661,51 +680,178 @@ window.toggleVfx = (id) => { if (!isAdmin()) return; const s = findShot(id); s.h
 
 // ==================== 6. 侧边窗：上传 / 审核 / 保留问题 / 红笔批注 / LY 对比 ====================
 const lyCanvas = document.getElementById('lyCanvas'), lyCtx = lyCanvas.getContext('2d');
-let lyDrawId = 0;
-function drawLyCanvas(shot) {
-  if (!shot) return;
-  lyCtx.clearRect(0, 0, 460, 240); lyCtx.fillStyle = '#111827'; lyCtx.fillRect(0, 0, 640, 360);
-  const f = lyFrame = Math.min(lyFrame, shot.ly.totalFrames || 48);
-  const frames = shot.ly.frames || [];
-  const drawId = ++lyDrawId;
-  if (frames[f - 1]) {
-    const img = new Image(); img.onload = () => { if (drawId === lyDrawId) lyCtx.drawImage(img, 0, 0, 640, 360); }; img.src = `/api/media?p=${encodeURIComponent(frames[f - 1])}`;
-  } else {
-    const t = (f - 1) / Math.max(1, (shot.ly.totalFrames || 48) - 1);
-    lyCtx.fillStyle = '#3b82f6'; lyCtx.beginPath(); lyCtx.arc(80 + t * 300, 120, 24, 0, Math.PI * 2); lyCtx.fill();
-    lyCtx.fillStyle = '#f8fafc'; lyCtx.font = 'bold 13px monospace'; lyCtx.fillText(`LY · ${shot.id} · F${String(f).padStart(3, '0')}`, 18, 28);
-  }
-  document.getElementById('lyFrameCounter').textContent = `F${String(f).padStart(3, '0')} / F${shot.ly.totalFrames || 48}`;
-  document.getElementById('lyScrubber').max = shot.ly.totalFrames || 48;
-  document.getElementById('lyScrubber').value = f;
+const lyPlayer = document.getElementById('lyPlayer');
+const lyPlayerHome = document.getElementById('lyPlayerHome');
+const lyFullscreen = document.getElementById('lyFullscreenDialog');
+const lyDragButton = document.getElementById('btnLyDragFrame');
+const lyImages = new Map();
+let lyDrawId = 0, lyPlaybackId = 0, lyShotKey = null, lyDisplayedPath = null, lyDisplayedFrame = 1;
+
+function lyFrameCount(shot) {
+  return shot.ly.frames?.length || shot.ly.totalFrames || 48;
 }
 
-function stopLy() { lyDrawId++; lyPlaying = false; if (lyTimer) clearInterval(lyTimer); lyTimer = null; document.getElementById('btnLyPlay').textContent = '▶ 播放'; }
+function lyMediaURL(path) {
+  return '/api/media?p=' + encodeURIComponent(path);
+}
+
+function preloadLyImage(path) {
+  if (!lyImages.has(path)) {
+    const image = new Image();
+    image.src = lyMediaURL(path);
+    lyImages.set(path, image.decode().then(() => image, () => null));
+  }
+  return lyImages.get(path);
+}
+
+function updateLyControls(frame, total, path) {
+  lyDisplayedFrame = frame;
+  lyDisplayedPath = path;
+  lyDragButton.disabled = !path;
+  document.getElementById('lyFrameCounter').textContent = 'F' + String(frame).padStart(3, '0') + ' / F' + total;
+  const scrubber = document.getElementById('lyScrubber');
+  scrubber.max = total;
+  scrubber.value = frame;
+}
+
+function drawLyPlaceholder(shot, frame, total) {
+  lyCtx.fillStyle = '#111827';
+  lyCtx.fillRect(0, 0, lyCanvas.width, lyCanvas.height);
+  if (shot.ly.frames?.length) return;
+  lyCtx.fillStyle = '#3b82f6';
+  lyCtx.beginPath();
+  lyCtx.arc(80 + (frame - 1) / Math.max(1, total - 1) * 300, 120, 24, 0, Math.PI * 2);
+  lyCtx.fill();
+  lyCtx.fillStyle = '#f8fafc';
+  lyCtx.font = 'bold 13px monospace';
+  lyCtx.fillText('LY · ' + shot.id + ' · F' + String(frame).padStart(3, '0'), 18, 28);
+}
+
+async function drawLyCanvas(shot) {
+  if (!shot) return;
+  const total = lyFrameCount(shot);
+  const frame = lyFrame = Math.max(1, Math.min(lyFrame, total));
+  const frames = shot.ly.frames || [];
+  const path = frames[frame - 1];
+  const shotKey = JSON.stringify([shot.episode, shot.uid || shot.id]);
+  const drawId = ++lyDrawId;
+  if (lyShotKey !== shotKey || !frames.length) {
+    lyShotKey = shotKey;
+    lyImages.clear();
+    drawLyPlaceholder(shot, frame, total);
+    updateLyControls(frame, total, null);
+  }
+  if (!path) return;
+  const buffer = new Set();
+  for (let offset = -1; offset <= 5; offset++) {
+    const nearby = frames[(frame - 1 + offset + total) % total];
+    if (nearby) buffer.add(nearby);
+  }
+  for (const cached of lyImages.keys()) {
+    if (!buffer.has(cached)) lyImages.delete(cached);
+  }
+  const currentImage = preloadLyImage(path);
+  for (const nearby of buffer) preloadLyImage(nearby);
+  const image = await currentImage;
+  if (!image || drawId !== lyDrawId) return;
+  lyCtx.globalCompositeOperation = 'copy';
+  lyCtx.drawImage(image, 0, 0, lyCanvas.width, lyCanvas.height);
+  lyCtx.globalCompositeOperation = 'source-over';
+  updateLyControls(frame, total, path);
+}
+
+function stopLy() {
+  if (lyPlaying) {
+    lyDrawId++;
+    lyFrame = lyDisplayedFrame;
+  }
+  lyPlaybackId++;
+  lyPlaying = false;
+  clearTimeout(lyTimer);
+  lyTimer = null;
+  document.getElementById('btnLyPlay').textContent = '▶ 播放';
+}
+
 document.getElementById('btnLyPlay').onclick = () => {
-  const s = getSelectedShot();
-  if (lyPlaying) { stopLy(); drawLyCanvas(s); return; }
-  if (!s) return;
-  lyPlaying = true; document.getElementById('btnLyPlay').textContent = '⏸ 暂停';
-  lyTimer = setInterval(() => {
+  if (lyPlaying) {
+    stopLy();
+    return;
+  }
+  if (!getSelectedShot()) return;
+  lyPlaying = true;
+  const playbackId = ++lyPlaybackId;
+  document.getElementById('btnLyPlay').textContent = '⏸ 暂停';
+  const tick = async () => {
     const shot = getSelectedShot();
-    if (!shot) { stopLy(); return; }
-    lyFrame = lyFrame >= (shot.ly.totalFrames || 48) ? 1 : lyFrame + 1;
-    drawLyCanvas(shot);
-  }, 60);
+    if (!shot || playbackId !== lyPlaybackId) return;
+    const start = performance.now();
+    lyFrame = lyFrame % lyFrameCount(shot) + 1;
+    await drawLyCanvas(shot);
+    if (playbackId === lyPlaybackId) {
+      lyTimer = setTimeout(tick, Math.max(0, 60 - (performance.now() - start)));
+    }
+  };
+  lyTimer = setTimeout(tick, 60);
 };
-document.getElementById('btnLyPrev').onclick = () => { stopLy(); lyFrame = Math.max(1, lyFrame - 1); drawLyCanvas(getSelectedShot()); };
-document.getElementById('btnLyNext').onclick = () => { stopLy(); const s = getSelectedShot(); lyFrame = Math.min(s.ly.totalFrames || 48, lyFrame + 1); drawLyCanvas(s); };
-document.getElementById('lyScrubber').oninput = (e) => { stopLy(); lyFrame = +e.target.value; drawLyCanvas(getSelectedShot()); };
+
+function seekLyFrame(frame) {
+  stopLy();
+  lyFrame = frame;
+  drawLyCanvas(getSelectedShot());
+}
+
+document.getElementById('btnLyPrev').onclick = () => seekLyFrame(lyFrame - 1);
+document.getElementById('btnLyNext').onclick = () => seekLyFrame(lyFrame + 1);
+document.getElementById('lyScrubber').oninput = event => seekLyFrame(Number(event.target.value));
 document.getElementById('btnMarkLyFrame').onclick = () => {
-  const s = getSelectedShot();
-  if (!s.ly.markedFrames.includes(lyFrame)) { s.ly.markedFrames.push(lyFrame); s.ly.markedFrames.sort((a, b) => a - b); pushState(); }
+  const shot = getSelectedShot();
+  if (shot && !shot.ly.markedFrames.includes(lyDisplayedFrame)) {
+    shot.ly.markedFrames.push(lyDisplayedFrame);
+    shot.ly.markedFrames.sort((a, b) => a - b);
+    pushState();
+  }
 };
-lyCanvas.ondragstart = (e) => {
-  const s = getSelectedShot();
-  const fp = (s.ly.frames || [])[lyFrame - 1];
-  if (window.reelDesktop && fp) { e.preventDefault(); window.reelDesktop.startFileDrag(fp); }
-  if (!s.ly.markedFrames.includes(lyFrame)) { s.ly.markedFrames.push(lyFrame); pushState(); }
+
+function lyDownloadURL(path) {
+  return lyMediaURL(path) + '&download=1';
+}
+lyDragButton.onclick = () => {
+  if (!lyDisplayedPath) return;
+  const link = document.createElement('a');
+  link.href = lyDownloadURL(lyDisplayedPath);
+  link.download = lyDisplayedPath.replaceAll('\\', '/').split('/').pop();
+  link.click();
 };
+lyDragButton.ondragstart = event => {
+  const path = lyDisplayedPath;
+  if (!path || !event.dataTransfer) {
+    event.preventDefault();
+    return;
+  }
+  if (window.reelDesktop?.startFileDrag) {
+    event.preventDefault();
+    window.reelDesktop.startFileDrag(path);
+    return;
+  }
+  const name = path.replaceAll('\\', '/').split('/').pop().replaceAll(':', '_');
+  const url = new URL(lyDownloadURL(path), location.href).href;
+  const mime = /\.webp$/i.test(name) ? 'image/webp' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'image/png';
+  event.dataTransfer.effectAllowed = 'copy';
+  event.dataTransfer.setData('DownloadURL', mime + ':' + name + ':' + url);
+  event.dataTransfer.setData('text/uri-list', url);
+};
+
+function restoreLyPlayer() {
+  lyPlayerHome.append(lyPlayer);
+}
+document.getElementById('btnLyFullscreen').onclick = () => {
+  lyFullscreen.append(lyPlayer);
+  lyFullscreen.showModal();
+};
+document.getElementById('btnCloseLyFullscreen').onclick = () => lyFullscreen.close();
+lyFullscreen.addEventListener('close', () => {
+  if (!lyFullscreen.open) restoreLyPlayer();
+});
 
 // 审核画布红笔批注
 const rCanvas = document.getElementById('reviewCanvas'), rCtx = rCanvas.getContext('2d');
@@ -758,14 +904,27 @@ document.getElementById('btnDragOriginal').ondragstart = (e) => {
   if (window.reelDesktop && fp) { e.preventDefault(); window.reelDesktop.startFileDrag(fp); }
   else showToast('拖出原图', fp || '当前文件尚未归档到共享盘，无法拖出原图');
 };
-window.openLyDrawer = (id) => { closeDrawer(); lyFrame = 1; drawerMode = 'ly'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id }; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
-window.openTaskDrawer = (id, sk, tk) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; document.getElementById('drawerOverlay').classList.remove('hidden'); document.getElementById('sideDrawer').classList.remove('hidden'); renderDrawer(); };
+window.openLyDrawer = (id) => { closeDrawer(); lyFrame = 1; drawerMode = 'ly'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id }; setDrawerOpen(true); renderDrawer(); };
+window.openTaskDrawer = (id, sk, tk) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; setDrawerOpen(true); renderDrawer(); };
+function setDrawerOpen(open) {
+  document.documentElement.classList.toggle('drawer-open', open);
+  document.getElementById('page-main').inert = open;
+  document.getElementById('topBar').inert = open;
+  document.getElementById('drawerOverlay').classList.toggle('hidden', !open);
+  document.getElementById('sideDrawer').classList.toggle('hidden', !open);
+}
 window.closeDrawer = () => {
   stopLy();
+  lyDrawId++;
+  lyShotKey = null;
+  lyImages.clear();
+  if (lyFullscreen.open) lyFullscreen.close();
+  restoreLyPlayer();
   reviewDrawId++;
   reviewEdit = null;
   isDrawing = false;
   window._draftCommentText = '';
+  delete document.getElementById('dwHistoryDetails').dataset.key;
   stagedFiles = []; commentImages = [];
   drawerMode = null; selectedTask = null; compareMode = false; verCompareMode = false;
   rCanvas.style.cursor = 'zoom-in';
@@ -777,15 +936,15 @@ window.closeDrawer = () => {
     video.load();
   }
   document.getElementById('verComparePane')?.replaceChildren();
-  document.getElementById('drawerOverlay').classList.add('hidden');
-  document.getElementById('sideDrawer').classList.add('hidden');
+  setDrawerOpen(false);
 };
 document.getElementById('btnToggleCompare').onclick = () => { compareMode = !compareMode; renderDrawer(); };
 
 function renderDrawer() {
   if (!selectedTask || !db) return;
   const shot = getSelectedShot();
-  if (!shot) { closeDrawer(); return; }
+  if (!shot || (drawerMode === 'task' && selectedTask.trackKey !== 'vfx'
+    && !hasReviewStageStarted(shot, selectedTask.stageKey))) { closeDrawer(); return; }
   const drawer = document.getElementById('sideDrawer'), lyPane = document.getElementById('lyPane'), reviewPane = document.getElementById('reviewPane');
   const isLightTable = Boolean(compareMode || verCompareMode);
   drawer.classList.toggle('light-table', isLightTable);
@@ -810,7 +969,7 @@ function renderDrawer() {
     lyBox.innerHTML = `<div style="color:#fbbf24;font-weight:600;margin-bottom:6px;">🟠 拍屏已改完，待【${escapeHtml(db.reviewers.imgReviewer)}】决定：</div><div class="grid-2"><button class="btn-danger" onclick="decideLy(${inlineArg(shot.id)},true)">需要改图片（打回 ${escapeHtml(assigneeLabel(getAssignee(shot, 'image')))}）</button><button class="btn-success" onclick="decideLy(${inlineArg(shot.id)},false)">无需改图（直推视频/特效+视审）</button></div>`;
   } else lyBox.className = 'hidden';
 
-  document.getElementById('lyMarkedList').innerHTML = (shot.ly.markedFrames || []).map(f => `<span class="badge b-amber" style="cursor:pointer;gap:4px;"><span onclick="lyFrame=${Number(f)};drawLyCanvas(getSelectedShot())">📌 F${String(f).padStart(3, '0')}</span><span onclick="event.stopPropagation();removeLyMark(${inlineArg(shot.id)},${Number(f)})" title="移除标记" style="color:#f87171;font-weight:700;">✕</span></span>`).join('');
+  document.getElementById('lyMarkedList').innerHTML = (shot.ly.markedFrames || []).map(f => `<span class="badge b-amber" style="cursor:pointer;gap:4px;"><span onclick="seekLyFrame(${Number(f)})">📌 F${String(f).padStart(3, '0')}</span><span onclick="event.stopPropagation();removeLyMark(${inlineArg(shot.id)},${Number(f)})" title="移除标记" style="color:#f87171;font-weight:700;">✕</span></span>`).join('');
 
   if (drawerMode === 'ly') {
     document.getElementById('btnToggleCompare').classList.add('hidden');
@@ -823,7 +982,9 @@ function renderDrawer() {
   }
 
   const { stageKey, trackKey } = selectedTask;
-  const cell = getCell(shot, stageKey, trackKey), meta = getStatusMeta(cell.status);
+  const cell = getCell(shot, stageKey, trackKey);
+  const handedOff = trackKey !== 'vfx' && episodeStage !== 'done' && isHandedOff(shot, stageKey);
+  const meta = getStatusMeta(handedOff ? 'approved' : cell.status);
   const assignee = getAssignee(shot, trackKey), reviewer = getReviewer(trackKey);
   const canUp = isAdmin() || assignee === currentRole, canRev = canReviewTrack(trackKey);
 
@@ -834,7 +995,7 @@ function renderDrawer() {
   document.getElementById('dwStageLabel').textContent = `${trackKey === 'image' ? '图片' : (trackKey === 'vfx' ? '✨ 特效' : '视频')} · ${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}`;
   const statusBadge = document.getElementById('dwStatusBadge');
   statusBadge.innerHTML = `<span class="badge ${meta.cls}">${meta.label}</span>`;
-  if (trackKey !== 'image' && isAdmin()) {
+  if (trackKey !== 'image' && isAdmin() && !handedOff) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `badge ${meta.cls}`;
@@ -887,7 +1048,7 @@ function renderDrawer() {
   const prevNotesList = document.getElementById('dwPrevNotesList');
   const unresolvedPrev = (cell.history || []).filter(h => h.action && (h.action.includes('返修') || h.action.includes('退回') || h.action.includes('意见')) && !h.resolvedInVersion && h.version && h.version < cell.version);
   if (prevNotesBox && prevNotesList) {
-    prevNotesBox.classList.toggle('hidden', unresolvedPrev.length === 0);
+    prevNotesBox.classList.toggle('hidden', handedOff || unresolvedPrev.length === 0);
     prevNotesList.innerHTML = unresolvedPrev.map((h, idx) => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;background:var(--bg);padding:6px 8px;border-radius:6px;border:1px solid var(--border);font-size:11px;">
         <span><b>[V${escapeHtml(h.version)}${h.timecode ? ` @ ${escapeHtml(h.timecode)}` : ''}]</b> ${escapeHtml(h.user)}：${escapeHtml(h.comment)}</span>
@@ -1223,24 +1384,32 @@ function renderDrawer() {
     panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${meta.label}</div>`;
   }
 
-  renderReviewHistory(shot, cell, stageKey, trackKey);
+  const history = document.getElementById('dwHistoryDetails');
+  const historyKey = JSON.stringify([shot.uid || shot.id, stageKey, trackKey, handedOff]);
+  if (history.dataset.key !== historyKey) {
+    history.dataset.key = historyKey;
+    history.open = !handedOff;
+  }
+  renderReviewHistory(shot, stageKey, trackKey);
   drawReviewCanvas();
 }
 
-function renderReviewHistory(shot, cell, stage, track) {
+function renderReviewHistory(shot, stage, track) {
   const list = document.getElementById('dwHistoryList');
   const assignments = (shot.assignmentHistory || []).slice().reverse().map(entry => `
     <article class="review-record">
       <div class="review-record-body">${escapeHtml(trackLabels[entry.track])}制作人员变更为：${escapeHtml(assigneeLabel(entry.assignee))}</div>
       <footer class="review-record-meta">${escapeHtml(entry.user)} · ${escapeHtml(entry.time)}</footer>
     </article>`).join('');
-  const reviews = (cell.history || []).slice().reverse().map(entry => {
+  const records = getReviewLineage(shot, stage, track).flatMap(({ stage: source, cell }) =>
+    (cell.history || []).map(entry => ({ source, entry }))).reverse();
+  const reviews = records.map(({ source, entry }) => {
     const from = getStatusMeta(entry.fromStatus), to = getStatusMeta(entry.toStatus);
     const transition = entry.fromStatus && entry.toStatus;
     const comment = entry.comment === historyStatusText(entry) ? '' : entry.comment;
     const author = getUsers().find(user => user.id === entry.authorId);
     const editable = (comment || entry.images?.length) && canEditReview(getCurrentUser(), author);
-    const editing = editable && reviewEdit?.id === entry.id;
+    const editing = editable && reviewEdit?.id === entry.id && reviewEdit.source === source;
     return `<article class="review-record">
       ${editing ? `<form class="review-edit-form"><div class="review-comment-composer">
         <textarea aria-label="意见正文" maxlength="8000">${escapeHtml(reviewEdit.text)}</textarea>
@@ -1248,11 +1417,11 @@ function renderReviewHistory(shot, cell, stage, track) {
         <input type="file" accept="image/*" multiple class="hidden" />
       </div><div data-review-edit-images></div><div><button type="submit" class="btn-primary">保存</button> <button type="button" data-cancel-review>取消</button></div></form>`
         : `<div class="review-record-main">${comment ? `<div class="review-record-body">${escapeHtml(comment)}</div>` : ''}
-          ${editable ? `<button type="button" data-edit-review="${escapeHtml(entry.id)}" title="编辑意见" aria-label="编辑意见"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16z"/></svg></button>` : ''}</div>`}
+          ${editable ? `<button type="button" data-edit-review="${escapeHtml(entry.id)}" data-review-stage="${source}" title="编辑意见" aria-label="编辑意见"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16z"/></svg></button>` : ''}</div>`}
       ${editing ? '' : renderThumbStrip(entry.images)}
       <footer class="review-record-meta">
         <span class="review-record-transition">${transition ? `<span class="${from.cls}">${from.label}</span> → <span class="${to.cls}">${to.label}</span>` : ''}</span>
-        <span class="review-record-byline">${escapeHtml(author?.name || entry.user)} · ${escapeHtml(historyActionLabel(entry.action))} · ${escapeHtml(entry.time)}${entry.editedAt ? ' · 已编辑' : ''}</span>
+        <span class="review-record-byline">${source !== stage ? STAGES.find(item => item.key === source).label + ' · ' : ''}${escapeHtml(author?.name || entry.user)} · ${escapeHtml(historyActionLabel(entry.action))} · ${escapeHtml(entry.time)}${entry.editedAt ? ' · 已编辑' : ''}</span>
       </footer>
     </article>`;
   }).join('');
@@ -1260,12 +1429,14 @@ function renderReviewHistory(shot, cell, stage, track) {
   list.onclick = event => {
     const button = event.target.closest('[data-edit-review],[data-cancel-review]');
     if (!button) return;
-    const entry = cell.history.find(item => item.id === button.dataset.editReview);
+    const record = records.find(({ source, entry }) =>
+      source === button.dataset.reviewStage && entry.id === button.dataset.editReview);
+    const entry = record?.entry;
     reviewEdit = entry ? {
-      id: entry.id, text: entry.comment === historyStatusText(entry) ? '' : (entry.comment || ''),
+      id: entry.id, source: record.source, text: entry.comment === historyStatusText(entry) ? '' : (entry.comment || ''),
       images: [...(entry.images || [])], uploading: 0
     } : null;
-    renderReviewHistory(shot, cell, stage, track);
+    renderReviewHistory(shot, stage, track);
     list.querySelector('textarea')?.focus();
   };
   const form = list.querySelector('form');
@@ -1313,7 +1484,7 @@ function renderReviewHistory(shot, cell, stage, track) {
       if (draft.uploading) return;
       submit.disabled = true;
       const result = await writeReview('/api/reviews/comment', {
-        uid: shot.uid, stage, track, id: draft.id, comment: input.value, images: draft.images
+        uid: shot.uid, stage: draft.source, track, id: draft.id, comment: input.value, images: draft.images
       });
       if (result && reviewEdit === draft) {
         reviewEdit = null;
@@ -1810,7 +1981,6 @@ document.getElementById('btnManualAddShot')?.addEventListener('click', manualAdd
 document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') manualAddShot(); });
 const advanceStageButton = document.getElementById('btnOpenAdvanceStage');
 const advanceStageDialog = document.getElementById('advanceStageDialog');
-const onlyApprovedStage = document.getElementById('onlyApprovedStage');
 
 function currentEpisodeStage() {
   const shots = getEpShots();
@@ -1837,7 +2007,6 @@ advanceStageButton.onclick = () => {
   document.getElementById('advanceStageTitle').textContent = `一键${target.label}`;
   const sourceLabel = STAGES.find(({ key }) => key === from).label;
   document.getElementById('advanceStageScope').textContent = `${episode} 将把符合条件的镜头从${sourceLabel}推进至${target.label}，并保留原环节的审核记录。`;
-  onlyApprovedStage.checked = true;
   advanceStageDialog.showModal();
 };
 document.getElementById('btnCancelAdvanceStage').onclick = () => advanceStageDialog.close();
@@ -1848,7 +2017,7 @@ document.getElementById('advanceStageForm').onsubmit = async event => {
   const { episode, from } = advanceStageDialog.dataset;
   button.disabled = true;
   try {
-    const result = await writeReview('/api/reviews/advance-stage', { episode, from, onlyApproved: onlyApprovedStage.checked });
+    const result = await writeReview('/api/reviews/advance-stage', { episode, from });
     if (!result) return;
     advanceStageDialog.close();
     showToast(result.feedback.title, result.feedback.body);
@@ -2101,7 +2270,9 @@ if (IS_OFFLINE) {
 // ==================== v1.2.0 审片导航、版本对比与意见追踪 ====================
 function stepShot(delta) {
   if (!selectedTask || !db) return;
-  const list = getEpShots(selectedTask.episode);
+  const { episode, stageKey, trackKey } = selectedTask;
+  const stage = episodeStage === 'done' && stageKey === 'director' && trackKey !== 'vfx' ? 'done' : stageKey;
+  const list = getEpShots(episode).filter(shot => !stage || trackKey === 'vfx' || hasReviewStageStarted(shot, stage));
   const idx = list.findIndex(s => s.id === selectedTask.shotId);
   if (idx < 0) return;
   const next = list[idx + delta];
@@ -2206,7 +2377,7 @@ document.getElementById('btnGearMenu')?.addEventListener('click', (e) => {
 document.addEventListener('click', () => document.getElementById('gearDropdown')?.classList.add('hidden'));
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
+  if (e.key === 'Escape' && !lyFullscreen.open) {
     clearCellSelection();
     if (quickReworkDraft) { closeQuickRework(); return; }
     const modal = document.getElementById('clickImgModal');
@@ -2255,16 +2426,6 @@ document.getElementById('btnCtxSetVfxOff')?.addEventListener('click', () => {
   pushState({ title: '批量取消特效', body: '已取消 ' + set.size + ' 个镜头的特效标记' });
 });
 
-document.getElementById('btnLyFullscreen')?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (!selectedTask || !db) return;
-  const shot = getSelectedShot();
-  const framePath = shot?.ly?.frames?.[lyFrame - 1];
-  const src = framePath ? '/api/media?p=' + encodeURIComponent(framePath) : lyCanvas.toDataURL();
-  document.getElementById('clickImgEl').src = src;
-  document.getElementById('clickImgModal').classList.remove('hidden');
-});
-
 // ==================== v1.4.0 点击表头多选勾选筛选 + 双击/右键选人 + 前缀记忆 ====================
 const _pfxInp = document.getElementById('shotPrefix');
 if (_pfxInp) {
@@ -2295,13 +2456,15 @@ function hasShotFilters() {
 
 function shotFilterValues(shot) {
   const stage = getDisplayedStage(shot);
+  const handedOff = stage !== 'done' && isHandedOff(shot, stage);
+  const vfxStage = stage === 'draft' && !handedOff && shot.hasVfx ? getActiveVfxKey(shot) : 'done';
   const review = track => {
-    const vfxStage = getActiveVfxKey(shot);
-    const cell = track === 'video' && stage === 'draft' && shot.hasVfx && vfxStage !== 'done'
-      ? shot.vfx[vfxStage]
-      : shot.stages[stage === 'done' ? 'director' : stage][track];
-    const status = statusCode(cell.status);
-    return [cell.latestComment || cell.latestImages?.length ? 'has' : 'none', Object.hasOwn(statuses, status) ? status : 'locked'];
+    const vfx = track === 'video' && vfxStage !== 'done';
+    const key = vfx ? vfxStage : displayedReviewStage(shot);
+    const reviewTrack = vfx ? 'vfx' : track;
+    const preview = getReviewPreview(shot, key, reviewTrack);
+    const status = handedOff ? 'approved' : statusCode(getCell(shot, key, reviewTrack).status);
+    return [latestReviewComment(preview) || preview.latestImages?.length ? 'has' : 'none', Object.hasOwn(statuses, status) ? status : 'locked'];
   };
   const makers = [getAssignee(shot, 'video')];
   if (shot.hasVfx) makers.push(getAssignee(shot, 'vfx') || '');
@@ -2417,13 +2580,13 @@ window.removeLyMark = (shotId, frame) => {
     lc.draggable = false;
     lc.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
-      lyDrag = true; lyStartX = e.clientX; lyStartF = lyFrame;
+      stopLy(); lyDrag = true; lyStartX = e.clientX; lyStartF = lyFrame;
     });
     window.addEventListener('mousemove', (e) => {
       if (!lyDrag || !selectedTask || !db) return;
       const shot = getSelectedShot();
       if (!shot) return;
-      const total = shot.ly.totalFrames || shot.ly.frames?.length || 48;
+      const total = lyFrameCount(shot);
       const delta = Math.round((e.clientX - lyStartX) / 8);
       lyFrame = Math.max(1, Math.min(total, lyStartF + delta));
       drawLyCanvas(shot);

@@ -1,4 +1,4 @@
-const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, isReviewStageApproved, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, isReviewStageApproved, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -485,19 +485,20 @@ app.post('/api/state', requireUser, (req, res) => {
     const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
     if (previous === shot) continue;
     shot.uid = previous?.uid || randomUUID();
-    if (previous?.screeningForced) shot.screeningForced = true;
-    else delete shot.screeningForced;
+    delete shot.screeningForced;
     if (previous?.finalized) shot.finalized = true;
     else delete shot.finalized;
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
     seen.add(shot.uid);
     // Older clients may include an automatic stage change in their approval save.
     // Keep the approval and only open stages through the advance endpoint.
-    if (previous) {
-      for (const stage of stages) {
-        if (!hasReviewStageStarted(previous, stage) && hasReviewStageStarted(shot, stage)) {
-          if (previous.stages?.[stage]) shot.stages[stage] = previous.stages[stage];
-          else delete shot.stages[stage];
+    for (const stage of ['screening', 'director']) {
+      if (!hasReviewStageStarted(previous, stage) && hasStoredReviewStage(shot, stage)) {
+        if (previous?.stages?.[stage]) shot.stages[stage] = previous.stages[stage];
+        else if (shot.stages?.[stage]) {
+          for (const cell of Object.values(shot.stages[stage])) {
+            if (isRecord(cell)) cell.status = 'locked';
+          }
         }
       }
     }
@@ -613,8 +614,8 @@ function advanceEpisodeStage(req, res, from) {
   const target = laterStages[0];
   const defaultEpisode = db.config.episode || 'EP401';
   const episodes = db.config.episodes?.length ? db.config.episodes : [defaultEpisode];
-  if (!episodes.includes(episode) || !target || typeof onlyApproved !== 'boolean'
-    || (uid !== undefined && (typeof uid !== 'string' || !uid || !onlyApproved))) {
+  if (!episodes.includes(episode) || !target || (onlyApproved !== undefined && typeof onlyApproved !== 'boolean')
+    || (uid !== undefined && (typeof uid !== 'string' || !uid))) {
     return res.status(400).json({ ok: false, error: '请选择集数、审核环节和切换范围' });
   }
 
@@ -635,12 +636,12 @@ function advanceEpisodeStage(req, res, from) {
       return shot;
     }
     const approved = isReviewStageApproved(shot, from);
-    if (onlyApproved && !approved) {
+    if (!approved) {
       notApproved++;
       return shot;
     }
     const next = structuredClone(shot);
-    if (from === 'draft' && !approved) next.screeningForced = true;
+    delete next.screeningForced;
     if (target.key === 'done') {
       next.finalized = true;
     } else {
@@ -672,7 +673,7 @@ app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) =>
   const shot = next.shots.find(item => item.uid === uid);
   const cell = reviewCell(shot, stage, track);
   const entry = cell?.history?.find(item => item.id === id);
-  if (!entry || !reviewCells.some(([s, t]) => s === stage && t === track)) {
+  if (!entry || (track !== 'vfx' && !hasReviewStageStarted(shot, stage)) || !reviewCells.some(([s, t]) => s === stage && t === track)) {
     return res.status(404).json({ ok: false, error: '审核意见不存在' });
   }
   const author = db.users.find(user => user.id === entry.authorId);
@@ -870,7 +871,7 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     const image = trackKey === 'image';
     const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
     const validStage = ['draft', 'director'].includes(stageKey) || (stageKey === 'screening' && trackKey !== 'vfx');
-    if (!validTrack || !validStage || !safeSegment(ep) || !safeSegment(shot.id)
+    if (!validTrack || !validStage || (trackKey !== 'vfx' && !hasReviewStageStarted(shot, stageKey)) || !safeSegment(ep) || !safeSegment(shot.id)
         || (image && !safeSegment(assigneeLabel(getAssignee(shot, 'image')))) || !uploaded.length || (!image && uploaded.length > 1)) {
       return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
     }
@@ -972,6 +973,7 @@ app.get('/api/media', (req, res) => {
     try { return root && insideDirectory(fs.realpathSync(root), realFile); } catch { return false; }
   })) return res.status(404).end();
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.query.download === '1') res.attachment(path.basename(file));
   res.sendFile(realFile);
 });
 
