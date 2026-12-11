@@ -20,6 +20,7 @@ let activeEpisode = localStorage.getItem('reelsync_episode') || '';
 let drawerMode = null, compareMode = false, selectedTask = null, activeFileIndex = 0;
 let viewingVersionIdx = null, verCompareMode = false, vidSyncOffset = 0, cmpLeftIdx = 0, cmpRightIdx = 0;
 let stagedFiles = [], commentImages = [];
+let drawerReworkTask = null;
 let submitting = false;
 let lyFrame = 1, lyPlaying = false, lyTimer = null;
 let selCol = null, selShots = new Set(), isDraggingSel = false, dragAnchorIdx = -1, internalClip = [];
@@ -838,7 +839,7 @@ function renderDrawer() {
     button.className = `badge ${meta.cls}`;
     button.textContent = `${meta.label} ▾`;
     button.title = '切换状态';
-    button.onclick = event => openStatusPicker(event, shot.id, stageKey, trackKey, selectedTask.episode);
+    button.onclick = event => openStatusPicker(event, shot.id, stageKey, trackKey, selectedTask.episode, false);
     statusBadge.replaceChildren(button);
   }
   const assigneeInfo = document.getElementById('dwAssigneeInfo');
@@ -1127,25 +1128,39 @@ function renderDrawer() {
         <button id="btnAddCmtImg" type="button" title="附上意见图片" aria-label="附上意见图片">${attachmentIcon}</button>
         <input id="cmtImgInput" type="file" multiple accept="image/*" class="hidden" />
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-        <select id="deferSelect"><option value="">难点不保留</option><option value="screening">📌 保留至【审片】</option><option value="director">📌 保留至【导审】</option></select>
-        <label style="color:#f87171;"><input id="chkPushLy" type="checkbox" /> 推送拍屏</label>
-      </div>
+      <label style="color:#f87171;"><input id="chkPushLy" type="checkbox" /> 推送拍屏</label>
       ${renderThumbStrip(commentImages)}
       <div class="grid-2"><button id="btnReject" class="btn-danger">打回返修（→ ${escapeHtml(assigneeLabel(assignee))}）</button><button id="btnApprove" class="btn-success">审核通过</button></div>
-      ${trackKey === 'video' ? `<button id="btnPushImgRework" class="btn-danger" style="opacity:0.85;">🚨 推送图片返修给【${escapeHtml(db.reviewers.imgReviewer)}】（待确认）</button>` : ''}
+      ${trackKey === 'video' ? `<div id="drawerReworkChoices" class="drawer-rework-choices hidden" role="group" aria-label="返修范围">
+        <button type="button" id="btnReworkVideoOnly">仅视频返修</button>
+        <button type="button" id="btnReworkWithImage">同时返给图片（氛围帧）</button>
+      </div>` : ''}
     `;
     if (canRev) {
       const task = selectedTask;
       const input = document.getElementById('dwCommentInput');
+      const pushLy = document.getElementById('chkPushLy');
+      pushLy.checked = Boolean(task.pushLy);
+      pushLy.onchange = () => { task.pushLy = pushLy.checked; };
+      const reject = document.getElementById('btnReject');
+      const approve = document.getElementById('btnApprove');
+      reject.disabled = approve.disabled = Boolean(task.pendingCommentUploads || drawerReworkTask === task);
       input.value = window._draftCommentText || '';
       input.oninput = () => { window._draftCommentText = input.value; };
       const uploadCmtFile = async (file) => {
-        if (!file) return;
+        if (!file || drawerReworkTask === task) return;
+        task.pendingCommentUploads = (task.pendingCommentUploads || 0) + 1;
+        reject.disabled = approve.disabled = true;
+        for (const button of document.querySelectorAll('#drawerReworkChoices button')) button.disabled = true;
         try {
           const url = await uploadCommentImage(file);
-          if (selectedTask === task) { commentImages.push(url); renderDrawer(); }
-        } catch (err) { showToast('参考图上传失败', err.message); }
+          if (selectedTask === task) commentImages.push(url);
+        } catch (err) {
+          showToast('参考图上传失败', err.message);
+        } finally {
+          task.pendingCommentUploads--;
+          if (selectedTask === task) renderDrawer();
+        }
       };
       document.getElementById('btnAddCmtImg').onclick = () => document.getElementById('cmtImgInput').click();
       document.getElementById('cmtImgInput').onchange = (event) => Array.from(event.target.files).forEach(uploadCmtFile);
@@ -1158,12 +1173,9 @@ function renderDrawer() {
       };
       const approveReview = async () => {
         const msg = document.getElementById('dwCommentInput').value.trim();
-        const defer = document.getElementById('deferSelect').value;
-        const pushLy = document.getElementById('chkPushLy').checked;
         const imgs = [...commentImages]; commentImages = [];
         window._draftCommentText = '';
-        if (pushLy) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg || '动画需修改'; }
-        if (defer && msg) { shot.deferredIssues = shot.deferredIssues || []; shot.deferredIssues.push({ id: Date.now(), targetStage: defer, from: reviewer, text: msg, resolved: false }); }
+        if (pushLy.checked) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg || '动画需修改'; }
         cell.latestComment = `${reviewer}：${msg || '通过'}`; cell.latestImages = imgs;
         recordReviewStatus(shot, stageKey, trackKey, 'approved', { action: '审核通过', comment: msg || '通过', images: imgs });
         if (trackKey === 'vfx' && stageKey === 'draft') shot.vfx.director.status = 'todo';
@@ -1172,25 +1184,23 @@ function renderDrawer() {
         else if (trackKey === 'video') closeDrawer();
         await pushState();
       };
-      document.getElementById('btnReject').onclick = event => openQuickRework(event, task, {
-        note: input.value,
-        urls: commentImages,
-        action: '打回返修',
-        pushLy: document.getElementById('chkPushLy').checked,
-        defer: document.getElementById('deferSelect').value
+      const rejectReview = withImage => submitDrawerRework(task, cell, input.value, '打回返修', {
+        images: [...commentImages], pushLy: pushLy.checked, withImage
       });
-      document.getElementById('btnApprove').onclick = approveReview;
-      if (document.getElementById('btnPushImgRework')) {
-        document.getElementById('btnPushImgRework').onclick = async () => {
-          const msg = document.getElementById('dwCommentInput').value.trim() || '视频审核退回图片返修';
-          const image = shot.stages[stageKey].image;
-          recordStatusChange(image, 'wait_confirm', { action: '视频审核退回待确认', comment: msg, allowSame: true });
-          image.escalatedFromVideo = true;
-          shot.stages[stageKey].image.latestComment = `🚨[视审退回·待确认] ${msg}`;
-          if (document.getElementById('chkPushLy').checked) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg; }
-          await pushState();
+      const choices = document.getElementById('drawerReworkChoices');
+      if (choices) {
+        reject.setAttribute('aria-controls', choices.id);
+        reject.setAttribute('aria-expanded', 'false');
+        reject.onclick = () => {
+          const expanded = choices.classList.toggle('hidden') === false;
+          reject.setAttribute('aria-expanded', expanded);
         };
+        document.getElementById('btnReworkVideoOnly').onclick = () => rejectReview(false);
+        document.getElementById('btnReworkWithImage').onclick = () => rejectReview(true);
+      } else {
+        reject.onclick = () => rejectReview(false);
       }
+      approve.onclick = approveReview;
     }
   } else if (cell.status === 'wait_confirm') {
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#22d3ee;">⏳ 待 ${escapeHtml(reviewer)} 确认是否需要返修</div>` : `
@@ -1198,9 +1208,7 @@ function renderDrawer() {
       <div class="grid-2"><button id="btnConfirmRework" class="btn-danger">确认返修（→ ${escapeHtml(assigneeLabel(assignee))}）</button><button id="btnDismissRework" class="btn-success">无需返修</button></div>
     `;
     if (canRev) {
-      document.getElementById('btnConfirmRework').onclick = event => openQuickRework(event, selectedTask, {
-        note: document.getElementById('dwConfirmNote').value, action: '确认返修'
-      });
+      bindDrawerRework('btnConfirmRework', 'dwConfirmNote', cell, '确认返修');
       document.getElementById('btnDismissRework').onclick = async () => { cell.status = 'approved'; cell.escalatedFromVideo = false; await pushState(); };
     }
   } else if (cell.status === 'approved' && canRev) {
@@ -1209,9 +1217,7 @@ function renderDrawer() {
       <textarea id="dwReopenNote" rows="2" placeholder="填写新意见..."></textarea>
       <button id="btnReopen" class="btn-danger">↩ 撤回通过并继续返修（→ ${escapeHtml(assigneeLabel(assignee))}）</button>
     `;
-    document.getElementById('btnReopen').onclick = event => openQuickRework(event, selectedTask, {
-      note: document.getElementById('dwReopenNote').value, action: '撤回通过·继续返修'
-    });
+    bindDrawerRework('btnReopen', 'dwReopenNote', cell, '撤回通过·继续返修');
   } else {
     panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${meta.label}</div>`;
   }
@@ -1383,7 +1389,7 @@ function applyPaste(values) {
   if (selCol === 'id' && selShots.has('__NEW__')) {
     values.forEach(raw => {
       const id = raw.split(/\t|,/)[0].trim();
-      if (id && !getEpShots().some(s => s.id === id)) db.shots.push({ id, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: null, vidAssignee: '', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      if (id && !getEpShots().some(s => s.id === id)) db.shots.push({ id, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: null, vidAssignee: '', ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
@@ -1393,7 +1399,7 @@ function applyPaste(values) {
     if (startIdx < 0) return;
     values.forEach((raw, off) => {
       if (startIdx + off < epShots.length) setVal(epShots[startIdx + off], raw);
-      else if (selCol === 'id' && !getEpShots().some(s => s.id === raw)) db.shots.push({ id: raw, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: null, vidAssignee: '', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages() });
+      else if (selCol === 'id' && !getEpShots().some(s => s.id === raw)) db.shots.push({ id: raw, episode: getActiveEpisode(), note: '', hasVfx: false, imgAssignee: '', vfxAssignee: null, vidAssignee: '', ly: { folder: raw, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' }, vfx: createEmptyVfx(), stages: createEmptyStages() });
     });
     pushState(); return;
   }
@@ -1794,7 +1800,7 @@ function manualAddShot() {
     vfxAssignee: null,
     vidAssignee: '',
     ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' },
-    deferredIssues: [], vfx: createEmptyVfx(), stages: createEmptyStages()
+    vfx: createEmptyVfx(), stages: createEmptyStages()
   });
   inp.value = '';
   pushState({ title: '已新增镜头', body: `${getActiveEpisode()} 新增镜头 ${id}` });
@@ -2568,7 +2574,7 @@ document.addEventListener('contextmenu', event => {
 window.addEventListener('blur', clearCellSelection);
 
 const QUICK_STATUSES = videoReviewStatuses;
-window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiveEpisode()) => {
+window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiveEpisode(), allowQuickRework = true) => {
   if (!isAdmin()) return;
   event.preventDefault(); event.stopPropagation();
   const menu = document.getElementById('makerPickerMenu');
@@ -2576,7 +2582,7 @@ window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiv
   if (!menu || !shot) return;
   const cell = getCell(shot, stageKey, trackKey);
   if (!cell) return;
-  menu.innerHTML = QUICK_STATUSES.map(status =>
+  menu.innerHTML = QUICK_STATUSES.filter(status => allowQuickRework || status !== 'rework').map(status =>
     `<button ${cell.status === status ? `aria-current="true" ${status === 'rework' ? '' : 'disabled'}` : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)},event)" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status).label}</button>`
   ).join('');
   menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 140)) + 'px';
@@ -2588,7 +2594,7 @@ window.setQuickStatus = (shotId, stageKey, trackKey, nextStatus, episode = getAc
   const shot = findShot(shotId, episode);
   const cell = shot && getCell(shot, stageKey, trackKey);
   if (!cell) return;
-  if (nextStatus === 'rework') openQuickRework(event, { shotId, stageKey, trackKey, episode }, { dropdown: true });
+  if (nextStatus === 'rework') openQuickRework(event, { shotId, stageKey, trackKey, episode });
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
   if (nextStatus === 'rework' || !recordReviewStatus(shot, stageKey, trackKey, nextStatus)) return;
   const saved = pushState();
@@ -2651,7 +2657,58 @@ function reworkTarget(task) {
   return { shot, cell: shot && getCell(shot, task.stageKey, task.trackKey) };
 }
 
-function openQuickRework(event, task, options) {
+function saveRework(shot, cell, task, { comment, images = [], action, pushLy, withImage }) {
+  if (comment || images.length) {
+    cell.latestComment = comment ? `${currentRole}：${comment}` : '';
+    cell.latestImages = images;
+  }
+  if (pushLy) {
+    shot.ly.animFixState = 'needs_fix';
+    shot.ly.animFixNote = comment || '动画需修改';
+  }
+  recordReviewStatus(shot, task.stageKey, task.trackKey, 'rework', { action, comment: comment || undefined, images, allowSame: true });
+  if (withImage) {
+    const message = comment || '视频审核退回图片返修';
+    const image = shot.stages[task.stageKey].image;
+    recordStatusChange(image, 'wait_confirm', { action: '视频审核退回待确认', comment: message, images, allowSame: true });
+    image.escalatedFromVideo = true;
+    image.latestComment = `🚨[视审退回·待确认] ${message}`;
+    image.latestImages = images;
+  }
+  return pushState();
+}
+
+async function submitDrawerRework(task, cell, note, action, options = {}) {
+  if (drawerReworkTask || task.pendingCommentUploads || selectedTask !== task || !canReviewTrack(task.trackKey)) return;
+  const target = reworkTarget(task);
+  if (target.cell !== cell) return;
+  drawerReworkTask = task;
+  const panel = document.getElementById('dwActionPanel');
+  for (const control of panel.querySelectorAll('button, input, textarea')) control.disabled = true;
+  try {
+    const saved = await saveRework(target.shot, cell, task, { ...options, comment: note.trim(), action });
+    if (saved && selectedTask === task) {
+      window._draftCommentText = '';
+      commentImages = [];
+      task.pushLy = false;
+    }
+  } finally {
+    drawerReworkTask = null;
+    if (selectedTask === task) renderDrawer();
+  }
+}
+
+function bindDrawerRework(buttonId, inputId, cell, action) {
+  const task = selectedTask;
+  const input = document.getElementById(inputId);
+  input.value = window._draftCommentText || '';
+  input.oninput = () => { window._draftCommentText = input.value; };
+  const button = document.getElementById(buttonId);
+  button.disabled = drawerReworkTask === task;
+  button.onclick = () => submitDrawerRework(task, cell, input.value, action);
+}
+
+function openQuickRework(event, task) {
   if (!task || quickReworkDraft?.sending) return;
   const { cell } = reworkTarget(task);
   if (!cell) return;
@@ -2660,13 +2717,13 @@ function openQuickRework(event, task, options) {
   const trigger = event?.currentTarget;
   const rect = trigger?.getBoundingClientRect();
   quickReworkDraft = {
-    task: { ...task }, sourceTask: task, options, actor: currentRole,
+    task, actor: currentRole,
     originalStatus: cell.status, originalVersion: cell.version, originalHistoryLength: cell.history?.length || 0,
     x: event?.clientX || rect?.left || window.innerWidth / 2,
     y: event?.clientY || rect?.bottom || window.innerHeight / 2,
-    trigger, images: (options.urls || []).map(url => ({ url }))
+    trigger, images: []
   };
-  quickReworkNote.value = options.note || '';
+  quickReworkNote.value = '';
   document.getElementById('quickReworkTitle').textContent = `${task.shotId} · 返修意见`;
   quickReworkForm.classList.remove('hidden');
   renderQuickReworkImages();
@@ -2721,11 +2778,11 @@ quickReworkForm.onsubmit = async event => {
   const draft = quickReworkDraft;
   if (!draft || draft.sending) return;
   const comment = quickReworkNote.value.trim();
-  const { task, options, actor } = draft;
+  const { task, actor } = draft;
   function currentTarget() {
     const target = reworkTarget(task);
     const { cell } = target;
-    if (!cell || actor !== currentRole || !(options.dropdown ? isAdmin() : canReviewTrack(task.trackKey))) {
+    if (!cell || actor !== currentRole || !isAdmin()) {
       throw new Error('镜头或审核权限已变更');
     }
     if (cell.status !== draft.originalStatus || cell.version !== draft.originalVersion || (cell.history?.length || 0) !== draft.originalHistoryLength) {
@@ -2742,22 +2799,8 @@ quickReworkForm.onsubmit = async event => {
     }
     const { shot, cell } = currentTarget();
     const images = draft.images.map(item => item.url);
-    if (comment || images.length) {
-      cell.latestComment = comment ? `${actor}：${comment}` : '';
-      cell.latestImages = images;
-    }
-    if (options.pushLy) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = comment || '动画需修改'; }
-    if (options.defer && comment) {
-      shot.deferredIssues ??= [];
-      shot.deferredIssues.push({ id: Date.now(), targetStage: options.defer, from: actor, text: comment, resolved: false });
-    }
-    recordReviewStatus(shot, task.stageKey, task.trackKey, 'rework', { action: options.action || '返修意见', comment: comment || undefined, images, allowSame: true });
-    const saved = await pushState();
+    const saved = await saveRework(shot, cell, task, { comment, images, action: '返修意见' });
     if (!saved) throw new Error('返修未保存，请重试');
-    if (selectedTask === draft.sourceTask) {
-      window._draftCommentText = '';
-      commentImages = [];
-    }
     setQuickReworkSending(draft, false);
     closeQuickRework();
     renderAll();
