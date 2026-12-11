@@ -438,13 +438,16 @@ function checkReviewRevision(req, res, next) {
   next();
 }
 
-app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => {
+function batchReviewStatus(req, res, track) {
   const actor = req.reelUser;
-  if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.vidReview)) {
-    return res.status(403).json({ ok: false, error: '无权批量切换视频状态' });
+  const image = track === 'image';
+  const label = image ? '氛围帧' : '视频';
+  const allowedStatuses = image ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
+  if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.[image ? 'imgReview' : 'vidReview'])) {
+    return res.status(403).json({ ok: false, error: `无权批量切换${label}状态` });
   }
   const { targets, status } = req.body;
-  if (!Array.isArray(targets) || !targets.length || !videoReviewStatuses.includes(status)) {
+  if (!Array.isArray(targets) || !targets.length || !allowedStatuses.includes(status)) {
     return res.status(400).json({ ok: false, error: '请选择镜头和目标状态' });
   }
   const next = structuredClone(db);
@@ -455,9 +458,9 @@ app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, re
     const index = byUid.get(target?.uid);
     const shot = next.shots[index];
     const stage = target?.stage;
-    const cell = reviewCell(shot, stage, 'video');
+    const cell = reviewCell(shot, stage, track);
     if (!stages.includes(stage) || !cell || !hasReviewStageStarted(shot, stage)) {
-      return res.status(400).json({ ok: false, error: '批量操作包含未开放的视频审核项' });
+      return res.status(400).json({ ok: false, error: `批量操作包含未开放的${label}审核项` });
     }
     const key = JSON.stringify([shot.uid, stage]);
     if (seen.has(key) || cell.status === status) continue;
@@ -471,16 +474,22 @@ app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, re
     entry.comment = historyStatusText(entry);
     (cell.history ??= []).push(entry);
     cell.status = status;
+    if (image && status === 'approved') {
+      const video = reviewCell(shot, stage, 'video');
+      if (video?.status === 'locked') video.status = 'todo';
+    }
     syncStageReviews(previous, shot, actor.name, time, actor.id);
     ensureHistoryIds(shot, db.users);
     changed++;
   }
   if (changed) {
     commitState(next);
-    broadcast('notify', { title: '视频状态已更新', body: `${changed} 项视频审核` });
+    broadcast('notify', { title: `${label}状态已更新`, body: `${changed} 项${label}审核` });
   }
   res.json({ ok: true, changed, state: publicState() });
-});
+}
+app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
+app.post('/api/reviews/image-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
 
 app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req, res) => {
   const actor = req.reelUser;

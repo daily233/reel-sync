@@ -12,6 +12,7 @@ let episodeStage = '';
 const expandedEpisodes = new Set();
 let reviewEdit = null;
 let reviewRequest = false;
+let batchSelection = null;
 const filePickerIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/></svg>';
 const attachmentIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>';
 let activeEpisode = localStorage.getItem('reelsync_episode') || '';
@@ -64,7 +65,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/session', '/api/state', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/comment', '/api/reviews/start-screening'
+  '/api/session', '/api/state', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/start-screening'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -487,6 +488,7 @@ window.toggleEpisodeStages = (ep) => {
   renderEpisodeSidebar();
 };
 window.switchEpisode = (ep, stage = '') => {
+  exitBatchSelection();
   episodeStage = stage;
   closeDrawer();
   excludedOptions.clear();
@@ -521,6 +523,7 @@ function getVisibleShots() {
   return getStageShots().filter(matchesShotFilters);
 }
 function renderMasterTable() {
+  if (batchSelection) batchMenu.classList.add('hidden');
   updateFilterBadges();
   const tbody = document.getElementById('masterTableBody');
   const admin = isAdmin();
@@ -545,7 +548,7 @@ function renderMasterTable() {
       <div style="min-height:22px;">${escapeHtml(shot.vidAssignee || '')}</div>
       ${shot.hasVfx ? `<div class="vfx-maker">
         <span>✨ 特效</span>
-        ${admin ? `<button type="button" onclick="${vfxPicker}" ondblclick="event.stopPropagation()" oncontextmenu="${vfxPicker}" title="分配或清空特效制作人">${escapeHtml(vfxLabel)}</button>` : `<span>${escapeHtml(vfxLabel)}</span>`}
+        ${admin ? `<button type="button" onclick="${vfxPicker}" ondblclick="event.stopPropagation()" data-vfx-maker title="分配或清空特效制作人">${escapeHtml(vfxLabel)}</button>` : `<span>${escapeHtml(vfxLabel)}</span>`}
       </div>` : ''}
     `;
 
@@ -590,14 +593,15 @@ function renderMasterTable() {
         ${noteHtml}
       </td>
       <td><div class="sub-card ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})"><div style="display:flex;justify-content:space-between;"><span>📁 ${escapeHtml(shot.ly.folder)}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
-      <td data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
+      <td data-batch-field="imgAssignee" data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
         <div style="min-height:22px;">${escapeHtml(shot.imgAssignee || '')}</div>
       </td>
-      <td class="review-cell">${renderSub('image')}</td>
-      <td data-col="vidAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'vidAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" oncontextmenu="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" onmouseenter="onCellMouseEnter('vidAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
-      <td class="review-cell" oncontextmenu="openVideoContext(event,${inlineArg(shot.id)})">${vidReviewCell}</td>
+      <td class="review-cell" data-batch-field="image" data-shot="${escapeHtml(shot.id)}">${renderSub('image')}</td>
+      <td data-batch-field="vidAssignee" data-col="vidAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'vidAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" onmouseenter="onCellMouseEnter('vidAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
+      <td class="review-cell" data-batch-field="video" data-shot="${escapeHtml(shot.id)}">${vidReviewCell}</td>
     </tr>`;
   }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
+  renderBatchSelection();
 }
 window.editShotNote = (id) => {
   if (!isAdmin()) return;
@@ -1269,10 +1273,6 @@ window.decideLy = (id, needImg) => {
 };
 
 // ==================== 7. Excel 式单元格多选 & Ctrl+C / Ctrl+V & 右键多选删除 ====================
-function getContextShots(shotId, useSelection) {
-  const multi = useSelection && selShots.size > 1 && selShots.has(shotId);
-  return getEpShots().filter(shot => multi ? selShots.has(shot.id) : shot.id === shotId);
-}
 function isCellSelected(col, shotId) { return selCol === col && selShots.has(shotId); }
 function syncSelClasses() { document.querySelectorAll('#masterTableBody td[data-col]').forEach(td => td.classList.toggle('cell-selected', isCellSelected(td.dataset.col, td.dataset.shot))); }
 window.onCellMouseDown = (e, col, shotId) => {
@@ -2093,6 +2093,7 @@ document.addEventListener('click', () => document.getElementById('gearDropdown')
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (batchSelection) { exitBatchSelection(); return; }
     if (quickReworkDraft) { closeQuickRework(); return; }
     const modal = document.getElementById('clickImgModal');
     if (modal && !modal.classList.contains('hidden')) { modal.classList.add('hidden'); return; }
@@ -2249,21 +2250,25 @@ function updateFilterBadges() {
   }
 }
 document.addEventListener('click', () => document.getElementById('colFilterPopover').classList.add('hidden'));
-window.openMakerPicker = (e, shotId, field) => {
-  if (!isAdmin()) return;
-  e.preventDefault(); e.stopPropagation();
+window.openMakerPicker = (event, shotId, field) => {
+  if (!isAdmin() || batchSelection) return;
+  const shot = findShot(shotId);
+  if (!shot) return;
+  event.preventDefault();
+  event.stopPropagation();
+  openMakerMenu(event, field, [shot]);
+};
+function openMakerMenu(e, field, shots, selection) {
   const menu = document.getElementById('makerPickerMenu');
   const episode = getActiveEpisode();
-  const shots = getContextShots(shotId, e.type === 'contextmenu')
-    .filter(shot => field !== 'vfxAssignee' || shot.hasVfx);
   if (!menu || !shots.length) return;
   const list = field === 'imgAssignee' ? getImgMakers() : getVidMakers();
-  const title = shots.length > 1 ? `<div class="picker-title">为 ${shots.length} 个镜头分配人员</div>` : '';
+  const title = selection ? `<div class="picker-title">为 ${shots.length} 个镜头分配人员</div>` : '';
   const inherit = field === 'vfxAssignee' ? '<button type="button" data-maker-choice="inherit">跟随混制制作人</button>' : '';
   menu.innerHTML = title + inherit + '<button type="button" data-maker-choice="">（清空）</button>' +
     list.map(name => `<button type="button" data-maker-choice="${escapeHtml(name)}" data-maker-name>👤 ${escapeHtml(name)}</button>`).join('');
   for (const button of menu.querySelectorAll('[data-maker-choice]')) {
-    button.onclick = () => {
+    button.onclick = async () => {
       menu.classList.add('hidden');
       if (!isAdmin() || getActiveEpisode() !== episode) return;
       const value = button.dataset.makerChoice;
@@ -2271,14 +2276,14 @@ window.openMakerPicker = (e, shotId, field) => {
       const ids = new Set(shots.map(shot => shot.uid || shot.id));
       const changed = getEpShots().filter(shot => ids.has(shot.uid || shot.id)
         && (field !== 'vfxAssignee' || shot.hasVfx) && shot[field] !== assignee);
-      if (!changed.length) return;
+      if (!changed.length) { if (selection) exitBatchSelection(selection); return; }
       for (const shot of changed) shot[field] = assignee;
       const notify = changed.length > 1 ? { title: '批量人员分配', body: `已更新 ${changed.length} 个镜头` } : null;
-      return pushState(notify);
+      if (await pushState(notify) && selection) exitBatchSelection(selection);
     };
   }
   positionPicker(e, menu, 150, 220);
-};
+}
 document.addEventListener('click', () => {
   document.getElementById('colFilterPopover')?.classList.add('hidden');
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
@@ -2348,9 +2353,6 @@ async function writeReview(path, payload) {
   }
 }
 
-function canBatchVideo() {
-  return hasPerm('manage') || hasPerm('vidReview');
-}
 function positionPicker(event, menu, width, height) {
   menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - width)) + 'px';
   menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - height)) + 'px';
@@ -2362,28 +2364,126 @@ function displayedReviewStage(shot) {
   return stage === 'done' ? 'director' : stage;
 }
 
-window.openVideoContext = (event, shotId) => {
-  if (!isAdmin()) return;
-  const shots = getContextShots(shotId, canBatchVideo());
-  if (!shots.length) return;
-  if (shots.length === 1) {
-    return openStatusPicker(event, shotId, displayedReviewStage(shots[0]), 'video');
+const batchTable = document.getElementById('masterTableBody');
+const batchMenu = document.getElementById('makerPickerMenu');
+const batchHint = document.getElementById('batchSelectionHint');
+
+function canBatchField(field) {
+  if (field === 'image') return hasPerm('manage') || canReviewTrack('image');
+  if (field === 'video') return hasPerm('manage') || canReviewTrack('video');
+  return isAdmin();
+}
+
+function batchCells(field) {
+  const column = field === 'vfxAssignee' ? 'vidAssignee' : field;
+  return [...batchTable.querySelectorAll(`td[data-batch-field="${column}"]`)]
+    .filter(cell => field !== 'vfxAssignee' || cell.querySelector('[data-vfx-maker]'));
+}
+
+function renderBatchSelection() {
+  const selection = batchSelection;
+  const cells = selection && canBatchField(selection.field) ? batchCells(selection.field) : [];
+  if (selection && !cells.length) batchSelection = null;
+  const active = new Set(cells);
+  for (const cell of batchTable.querySelectorAll('.batch-cell')) {
+    if (active.has(cell)) continue;
+    cell.classList.remove('batch-cell', 'batch-checked');
+    cell.querySelector('.batch-checkbox')?.remove();
   }
-  event.preventDefault();
-  event.stopPropagation();
+  if (batchSelection) {
+    const visible = new Set(cells.map(cell => cell.dataset.shot));
+    for (const id of selection.ids) if (!visible.has(id)) selection.ids.delete(id);
+    for (const cell of cells) {
+      let checkbox = cell.querySelector('.batch-checkbox');
+      if (!checkbox) {
+        checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'batch-checkbox';
+        checkbox.setAttribute('aria-label', `选择镜头 ${cell.dataset.shot}`);
+        cell.prepend(checkbox);
+      }
+      checkbox.checked = selection.ids.has(cell.dataset.shot);
+      cell.classList.add('batch-cell');
+      cell.classList.toggle('batch-checked', checkbox.checked);
+    }
+    batchHint.querySelector('span').textContent = `已选 ${selection.ids.size} 项`;
+  } else if (selection) batchMenu.classList.add('hidden');
+  batchHint.classList.toggle('hidden', !batchSelection);
+}
+
+function exitBatchSelection(selection = batchSelection) {
+  if (!selection || selection !== batchSelection) return;
+  batchSelection = null;
+  batchMenu.classList.add('hidden');
+  renderBatchSelection();
+}
+
+function openBatchStatusMenu(event, selection, shots) {
+  const track = selection.field;
   const targets = shots.map(shot => ({ uid: shot.uid, stage: displayedReviewStage(shot) }));
-  const menu = document.getElementById('makerPickerMenu');
-  menu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项视频状态</div>` + videoReviewStatuses.map(status =>
+  const label = track === 'image' ? '氛围帧' : '视频';
+  const choices = track === 'image' ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
+  batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.map(status =>
     `<button type="button" data-batch-status="${status}">${getStatusMeta(status).label}</button>`
   ).join('');
-  for (const button of menu.querySelectorAll('[data-batch-status]')) {
-    button.onclick = () => {
-      menu.classList.add('hidden');
-      return writeReview('/api/reviews/video-status', { targets, status: button.dataset.batchStatus });
+  for (const button of batchMenu.querySelectorAll('[data-batch-status]')) {
+    button.onclick = async () => {
+      batchMenu.classList.add('hidden');
+      const saved = await writeReview(`/api/reviews/${track}-status`, { targets, status: button.dataset.batchStatus });
+      if (saved) exitBatchSelection(selection);
     };
   }
-  positionPicker(event, menu, 170, 275);
-};
+  positionPicker(event, batchMenu, 170, 275);
+}
+
+batchTable.addEventListener('contextmenu', event => {
+  const cell = event.target.closest('td[data-batch-field]');
+  if (!cell) return;
+  const field = event.target.closest('[data-vfx-maker]') || (cell.classList.contains('batch-cell') && batchSelection?.field === 'vfxAssignee')
+    ? 'vfxAssignee' : cell.dataset.batchField;
+  if (!canBatchField(field)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (batchSelection?.field !== field) batchSelection = { field, ids: new Set(), anchor: null };
+  const selection = batchSelection;
+  selection.ids.add(cell.dataset.shot);
+  selection.anchor = cell.dataset.shot;
+  renderBatchSelection();
+  const shots = getEpShots().filter(shot => selection.ids.has(shot.id));
+  if (field === 'image' || field === 'video') openBatchStatusMenu(event, selection, shots);
+  else openMakerMenu(event, field, shots, selection);
+});
+
+batchTable.addEventListener('mousedown', event => {
+  if (batchSelection && event.target.closest('td[data-batch-field]')) event.stopPropagation();
+}, true);
+batchTable.addEventListener('click', event => {
+  const cell = event.target.closest('td[data-batch-field]');
+  if (!batchSelection || !cell) return;
+  event.stopPropagation();
+  batchMenu.classList.add('hidden');
+  if (!cell.classList.contains('batch-cell')) return;
+  const { ids, anchor, field } = batchSelection;
+  const id = cell.dataset.shot;
+  const order = batchCells(field).map(item => item.dataset.shot);
+  const start = order.indexOf(anchor);
+  const end = order.indexOf(id);
+  if (event.shiftKey && start >= 0) {
+    for (const item of order.slice(Math.min(start, end), Math.max(start, end) + 1)) ids.add(item);
+  } else {
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    batchSelection.anchor = id;
+  }
+  renderBatchSelection();
+}, true);
+batchTable.addEventListener('dblclick', event => {
+  if (batchSelection && event.target.closest('td[data-batch-field]')) event.stopPropagation();
+}, true);
+batchHint.querySelector('button').onclick = () => exitBatchSelection();
+document.addEventListener('click', event => {
+  if (!event.target.closest('.master-table, #makerPickerMenu, #batchSelectionHint')) exitBatchSelection();
+}, true);
 
 const QUICK_STATUSES = videoReviewStatuses;
 window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiveEpisode()) => {
