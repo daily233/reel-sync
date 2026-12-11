@@ -74,7 +74,7 @@
       const imageHistory = image.history || [];
       const newImageRework = image.status === 'rework' && (before.image.status !== 'rework'
         || (imageHistory.length > (before.image.history?.length || 0) && imageHistory.at(-1)?.toStatus === 'rework'));
-      if (newImageRework) {
+      if (newImageRework && !(video.directApproval && video.status === 'approved')) {
         const linkedRework = video.status === 'rework'
           && (video.history?.length || 0) > (before.video.history?.length || 0)
           && video.history.at(-1)?.action === '联动返修';
@@ -86,6 +86,7 @@
           fromStatus: video.status, toStatus: 'rework', version: video.version
         });
         video.status = 'rework';
+        delete video.pendingUploadVersion;
       } else if (video.status === 'approved' && before.video.status !== 'approved' && image.status !== 'approved') {
         const comment = '视频通过，氛围帧同步通过';
         (image.history ??= []).push({
@@ -93,6 +94,8 @@
           fromStatus: image.status, toStatus: 'approved', version: image.version
         });
         image.status = 'approved';
+        delete image.pendingUploadVersion;
+        image.directApproval = true;
         image.escalatedFromVideo = false;
         image.latestComment = comment;
       }
@@ -106,9 +109,18 @@
     { key: 'done', label: '出片' }
   ];
 
+  function defaultReworkComment(stage) {
+    return (reviewStages.find(item => item.key === stage)?.label || '当前环节') + '返修';
+  }
+
   function isReviewStageApproved(shot, stage) {
     const cells = shot.stages?.[stage];
     return cells?.video?.status === 'approved';
+  }
+
+  function getActiveVfxStage(shot) {
+    if (!shot?.hasVfx) return 'done';
+    return ['draft', 'director'].find(stage => shot.vfx?.[stage]?.status !== 'approved') || 'done';
   }
 
   function hasStoredReviewStage(shot, stage) {
@@ -123,7 +135,10 @@
     return index >= 0 && hasStoredReviewStage(shot, stage)
       && reviewStages.slice(0, index).every(({ key }) =>
         hasStoredReviewStage(shot, key)
-        && (isReviewStageApproved(shot, key) || (key === 'draft' && shot.screeningForced === true)));
+        && (isReviewStageApproved(shot, key)
+          || (key === 'draft' && shot.screeningForced === true)
+          || (key === 'screening' && shot.directorForced === true)
+          || (key === 'director' && stage === 'done' && shot.finalized === true)));
   }
 
   function prepareReviewStage(shot, from, to, setPending) {
@@ -154,10 +169,10 @@
   }
 
   function assigneeLabel(name) {
-    return name || '未分配';
+    return name || '—';
   }
 
-  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, isReviewStageApproved, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
+  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

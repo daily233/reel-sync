@@ -1,4 +1,4 @@
-const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, isReviewStageApproved, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -145,6 +145,36 @@ function ensureHistoryIds(shot, users) {
 }
 db.shots.forEach(shot => {
   shot.uid ??= randomUUID();
+  // Older bulk handoffs may have recorded the transition only in the target's history.
+  for (const [stage, source, flag, action] of [
+    ['screening', 'draft', 'screeningForced', '批量切换至审片'],
+    ['director', 'screening', 'directorForced', '批量切换至导审']
+  ]) {
+    if (hasStoredReviewStage(shot, stage) && !isReviewStageApproved(shot, source)
+      && ['image', 'video'].some(track => reviewCell(shot, stage, track)?.history?.some(
+        entry => entry.action === action && entry.toStatus === 'pending'))) {
+      shot[flag] = true;
+    }
+  }
+  if (shot.hasVfx && shot.vfx?.draft?.status === 'approved' && shot.vfx?.director?.status === 'locked') {
+    shot.vfx.director.status = 'todo';
+  }
+  if (!db.reviewUploadTracking) {
+    for (const [stage, track] of reviewCells) {
+      const cell = reviewCell(shot, stage, track);
+      const entry = cell?.history?.at(-1);
+      // Recover pending submissions from before upload tracking was introduced.
+      if (getStatusMeta(cell?.status).queue === 'review' && cell.status !== 'wait_confirm'
+        && Number.isSafeInteger(cell.version) && cell.version > 0 && entry?.version === cell.version
+        && entry.action === '提交 V' + cell.version && cell.files?.length
+        && cell.files.every(file => typeof file?.diskPath === 'string' && file.diskPath)) {
+        cell.pendingUploadVersion = cell.version;
+      }
+    }
+  }
+  for (const stage of Object.keys(shot.imageRevisionNotices || {})) {
+    if (reviewCell(shot, stage, 'image')?.directApproval !== false) delete shot.imageRevisionNotices[stage];
+  }
   ensureHistoryIds(shot, db.users);
 });
 
@@ -199,15 +229,60 @@ function newStatusEntry(before, cell) {
     && cell.history.length > (before?.history?.length || 0)) return entry;
 }
 
+// Upload and submission are separate requests. Only a successful archive write can
+// register a new upload for the matching shot, track, version and submitting user.
+const recentReviewUploads = new Map();
+
+function reviewUploadKey(shot, stage, track, actor) {
+  return JSON.stringify([shot.uid, stage, track, actor.id]);
+}
+
+function reconcileReviewUploads(previous, shot, actor, usedUploads) {
+  const uploadedApprovals = new Set();
+  for (const [stage, track] of reviewCells) {
+    const cell = reviewCell(shot, stage, track);
+    if (!cell) continue;
+    const before = reviewCell(previous, stage, track);
+    let actualUpload = Number.isSafeInteger(cell.version) && before?.pendingUploadVersion === cell.version
+      && Boolean(cell.files?.length)
+      && isDeepStrictEqual(before.files?.map(file => file?.diskPath), cell.files.map(file => file?.diskPath));
+    if (actor && cell.version > (before?.version || 0)) {
+      const key = reviewUploadKey(shot, stage, track, actor);
+      const upload = recentReviewUploads.get(key);
+      if (upload?.version === cell.version && upload.expiresAt > Date.now() && isDeepStrictEqual(upload.files, cell.files)) {
+        actualUpload = true;
+        usedUploads.add(key);
+      }
+    }
+    if (actualUpload && getStatusMeta(cell.status).queue === 'review' && cell.status !== 'wait_confirm') {
+      cell.pendingUploadVersion = cell.version;
+    } else {
+      delete cell.pendingUploadVersion;
+    }
+    if (cell.status === 'approved' && before?.status !== 'approved') {
+      cell.directApproval = !actualUpload;
+      if (track === 'image' && actualUpload) uploadedApprovals.add(stage);
+    } else if (cell.status === 'approved' && typeof before?.directApproval === 'boolean') {
+      cell.directApproval = before.directApproval;
+    } else {
+      delete cell.directApproval;
+    }
+  }
+  return uploadedApprovals;
+}
+
 function commitState(next, actor) {
   const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
   const changes = [];
+  const usedUploads = new Set();
   for (const shot of next.shots) {
     const previous = previousByUid.get(shot.uid);
     if (previous === shot) continue;
     delete shot.assignmentHistory;
     delete shot.imageRevisionNotices;
+    const uploadedApprovals = reconcileReviewUploads(previous, shot, actor, usedUploads);
     if (!previous) continue;
+    if (actor) syncStageReviews(previous, shot, actor.name, nowTimeBJ(), actor.id);
     const assignments = ['image', 'video', 'vfx'].filter(track => (track !== 'vfx' || shot.hasVfx)
       && (getAssignee(previous, track) !== getAssignee(shot, track)
         || (track === 'vfx' && (previous.vfxAssignee == null) !== (shot.vfxAssignee == null))));
@@ -226,20 +301,18 @@ function commitState(next, actor) {
     });
     const notices = videoChanged ? {} : { ...previous.imageRevisionNotices };
     for (const stage of stages) {
-      const oldImage = reviewCell(previous, stage, 'image');
+      const before = reviewCell(previous, stage, 'image');
       const image = reviewCell(shot, stage, 'image');
-      const oldVideo = reviewCell(previous, stage, 'video');
-      const video = reviewCell(shot, stage, 'video');
-      if (image?.status !== 'approved' || oldImage?.status === 'approved' || !video) continue;
-      // An image approval may open a locked video task as part of the same operation.
-      const opensVideo = oldVideo?.status === 'locked' && video.status === 'todo';
-      if (videoChanged && !opensVideo) continue;
-      notices[stage] = true;
+      if (image?.status !== 'approved' || before?.status !== image.status) delete notices[stage];
+      if (uploadedApprovals.has(stage) && !reviewCell(shot, stage, 'video')?.directApproval) {
+        notices[stage] = true;
+      }
     }
     if (Object.keys(notices).length) shot.imageRevisionNotices = notices;
     changes.push({ previous, shot, assignments });
   }
-  saveDB({ ...next, _rev: (db._rev || 0) + 1 });
+  saveDB({ ...next, reviewUploadTracking: true, _rev: (db._rev || 0) + 1 });
+  for (const key of usedUploads) recentReviewUploads.delete(key);
   broadcast('state:sync', publicState());
   if (!actor) return;
   for (const { previous, shot, assignments } of changes) notifyShotChanges(previous, shot, assignments, actor);
@@ -273,8 +346,8 @@ function notifyShotChanges(previous, shot, assignments, actor) {
     }, user => queue === 'review' ? forReview(track, user) : (maker ? user.name === maker : user.id === actor.id));
   }
   for (const stage of stages) {
-    if (!shot.imageRevisionNotices?.[stage] || reviewCell(previous, stage, 'image')?.status === 'approved') continue;
-    broadcast('notify', { title: '氛围帧已修改', body: shotLabel }, user => forReview('video', user));
+    if (!shot.imageRevisionNotices?.[stage] || previous.imageRevisionNotices?.[stage]) continue;
+    broadcast('notify', { title: '氛围帧已修改', body: shotLabel, kind: 'image-revision' }, user => forReview('video', user));
   }
   if (shot.ly?.animFixState === 'wait_img_reviewer' && previous.ly?.animFixState !== 'wait_img_reviewer') {
     broadcast('notify', { title: '拍屏已改完，待图审确认', body: shotLabel }, user => forReview('image', user));
@@ -319,10 +392,14 @@ function findSubdirCaseInsensitive(parentDir, targetName) {
   return path.join(cleanParent, cleanTarget);
 }
 
+function imageArchiveMaker(shot) {
+  return getAssignee(shot, 'image') || '未分配';
+}
+
 function buildArchiveDir(shot, stageKey, trackKey, episode) {
   const stLabel = stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审');
   if (trackKey === 'image') {
-    return path.join(cleanWinPath(db.config.imageRoot), assigneeLabel(getAssignee(shot, 'image')), stLabel);
+    return path.join(cleanWinPath(db.config.imageRoot), imageArchiveMaker(shot), stLabel);
   }
   const ep = episode || shot.episode || db.config.episode;
   const epDir = findSubdirCaseInsensitive(db.config.videoRoot, ep);
@@ -404,11 +481,15 @@ wss.on('close', () => clearInterval(heartbeat));
 // 获取全量状态
 app.get('/api/state', (_req, res) => res.json(publicState()));
 
+function canApproveTrack(actor, track) {
+  return Boolean(actor?.perms?.all || actor?.perms?.[track === 'image' ? 'imgReview' : 'vidReview']);
+}
+
 function mergeCell(oldCell, newCell) {
   if (!oldCell) return newCell;
   if (!newCell) return oldCell;
   const merged = { ...newCell };
-  if ((newCell.status === 'approved' || newCell.status === 'rework') && oldCell.status !== newCell.status) {
+  if (newCell.status === 'rework' && oldCell.status !== newCell.status) {
     merged.status = oldCell.status;
   }
   return merged;
@@ -511,10 +592,19 @@ app.post('/api/state', requireUser, (req, res) => {
     const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
     if (previous === shot) continue;
     shot.uid = previous?.uid || randomUUID();
-    if (previous?.screeningForced === true) shot.screeningForced = true;
-    else delete shot.screeningForced;
-    if (previous?.finalized) shot.finalized = true;
-    else delete shot.finalized;
+    for (const flag of ['screeningForced', 'directorForced', 'finalized']) {
+      if (previous?.[flag] === true) shot[flag] = true;
+      else delete shot[flag];
+    }
+    if (shot.hasVfx && previous) {
+      if (['draft', 'director'].some(stage => shot.vfx?.[stage]?.status === 'approved'
+        && previous.vfx?.[stage]?.status !== 'approved')) {
+        return res.status(400).json({ ok: false, error: '请通过特效审核面板确认通过并推送给接手人' });
+      }
+      if (getActiveVfxStage(shot) !== 'done' && (shot.vidAssignee || '') !== (previous.vidAssignee || '')) {
+        return res.status(400).json({ ok: false, error: '请先完成特效审核，再分配混制制作人' });
+      }
+    }
     if (seen.has(shot.uid)) return res.status(400).json({ ok: false, error: '存在重复镜头' });
     seen.add(shot.uid);
     // Older clients may include an automatic stage change in their approval save.
@@ -534,6 +624,13 @@ app.post('/api/state', requireUser, (req, res) => {
       const cell = reviewCell(shot, stage, track);
       const history = cell?.history || [];
       const oldHistory = before?.history || [];
+      if (track === 'video' && cell?.status === 'approved' && before?.status !== 'approved'
+        && getActiveVfxStage(shot) !== 'done') {
+        return res.status(400).json({ ok: false, error: '请先完成特效审核，再通过混制' });
+      }
+      if (cell?.status === 'approved' && before?.status !== 'approved' && !canApproveTrack(actorUser, track)) {
+        return res.status(403).json({ ok: false, error: '仅对应环节的审核人可以通过镜头' });
+      }
       if (!Array.isArray(history) || history.length < oldHistory.length) {
         return res.status(403).json({ ok: false, error: '不能删除审核记录' });
       }
@@ -553,6 +650,9 @@ app.post('/api/state', requireUser, (req, res) => {
           if (!/^[0-9a-f]{32}$/.test(entry.id || '') || history.slice(0, index).some(item => item.id === entry.id)) {
             entry.id = randomUUID();
           }
+          if (entry.toStatus === 'approved' && !canApproveTrack(actorUser, track)) {
+            return res.status(403).json({ ok: false, error: '仅对应环节的审核人可以记录通过' });
+          }
           entry.authorId = actorUser.id;
           entry.user = actor;
         }
@@ -562,7 +662,6 @@ app.post('/api/state', requireUser, (req, res) => {
         return res.status(403).json({ ok: false, error: '修改意见需保留审核记录' });
       }
     }
-    if (previous) syncStageReviews(previous, shot, actor, nowTimeBJ(), actorUser.id);
     ensureHistoryIds(shot, db.users);
   }
   if (commentImageRoot !== currentCommentRoot && commentImageRoot) {
@@ -618,6 +717,69 @@ app.post('/api/episodes/archive', requireUser, checkReviewRevision, (req, res) =
   res.json({ ok: true, state: publicState() });
 });
 
+function appendReviewStatus(cell, actor, status, action, comment, images = []) {
+  const entry = {
+    id: randomUUID(), authorId: actor.id, time: nowTimeBJ(), user: actor.name,
+    action, fromStatus: cell.status, toStatus: status, images
+  };
+  entry.comment = comment || historyStatusText(entry);
+  (cell.history ??= []).push(entry);
+  cell.status = status;
+}
+
+app.post('/api/reviews/vfx-approve', requireUser, checkReviewRevision, (req, res) => {
+  const actor = req.reelUser;
+  if (!canApproveTrack(actor, 'vfx')) {
+    return res.status(403).json({ ok: false, error: '无权审核特效' });
+  }
+  const { uid, stage, maker, comment = '', images = [], pushLy } = req.body;
+  const previous = db.shots.find(shot => shot.uid === uid);
+  const active = getActiveVfxStage(previous);
+  const current = reviewStages.findLast(({ key }) => hasReviewStageStarted(previous, key))?.key;
+  const recovery = previous?.hasVfx && active === 'done' && stage === 'director'
+    && (!getAssignee(previous, 'video') || reviewCell(previous, current, 'video')?.status === 'locked');
+  const cell = reviewCell(previous, stage, 'vfx');
+  if (!previous?.hasVfx || !cell || !['draft', 'director'].includes(stage)
+    || (!recovery && (active !== stage || cell.status === 'locked'))) {
+    return res.status(400).json({ ok: false, error: '该特效环节尚未开放或已交接' });
+  }
+  if (typeof comment !== 'string' || !Array.isArray(images) || images.some(url => !commentImageName(url))) {
+    return res.status(400).json({ ok: false, error: '特效意见或附图无效' });
+  }
+  const vfxMaker = getAssignee(previous, 'vfx');
+  if (stage === 'director' && (!maker || !db.users.some(user => user.name === maker && user.status !== 'pending'
+    && (user.perms?.all || user.perms?.vidMake || user.id === actor.id || maker === vfxMaker
+      || maker === getAssignee(previous, 'video'))))) {
+    return res.status(400).json({ ok: false, error: '请选择接手混制的制作人' });
+  }
+
+  const shot = structuredClone(previous);
+  const review = reviewCell(shot, stage, 'vfx');
+  if (!recovery) {
+    review.latestComment = comment.trim() || '通过';
+    review.latestImages = images;
+    appendReviewStatus(review, actor, 'approved', '审核通过', review.latestComment, images);
+    if (pushLy === true) {
+      shot.ly.animFixState = 'needs_fix';
+      shot.ly.animFixNote = comment.trim() || '动画需修改';
+    }
+  }
+  if (stage === 'draft') {
+    if (shot.vfx.director.status === 'locked') {
+      appendReviewStatus(shot.vfx.director, actor, 'todo', '推进至特效导审');
+    }
+  } else {
+    if (shot.vfxAssignee == null) shot.vfxAssignee = vfxMaker;
+    shot.vidAssignee = maker;
+    const video = reviewCell(shot, current, 'video');
+    if (video && ['locked', 'todo'].includes(video.status)) {
+      appendReviewStatus(video, actor, 'todo', '特效通过·推送混制');
+    }
+  }
+  commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, actor);
+  res.json({ ok: true, state: publicState() });
+});
+
 function batchReviewStatus(req, res, track) {
   const actor = req.reelUser;
   const image = track === 'image';
@@ -629,6 +791,9 @@ function batchReviewStatus(req, res, track) {
   const { targets, status } = req.body;
   if (!Array.isArray(targets) || !targets.length || !allowedStatuses.includes(status)) {
     return res.status(400).json({ ok: false, error: '请选择镜头和目标状态' });
+  }
+  if (status === 'approved' && !canApproveTrack(actor, track)) {
+    return res.status(403).json({ ok: false, error: '仅对应环节的审核人可以通过镜头' });
   }
   const next = structuredClone(db);
   const byUid = new Map(next.shots.map((shot, index) => [shot.uid, index]));
@@ -642,23 +807,29 @@ function batchReviewStatus(req, res, track) {
     if (!stages.includes(stage) || !cell || !hasReviewStageStarted(shot, stage)) {
       return res.status(400).json({ ok: false, error: `批量操作包含未开放的${label}审核项` });
     }
+    const nextStage = reviewStages[reviewStages.findIndex(item => item.key === stage) + 1];
+    if (hasReviewStageStarted(shot, nextStage.key) || (!image && getActiveVfxStage(shot) !== 'done')) {
+      return res.status(400).json({ ok: false, error: '已交接或仍待特效通过的审核项不能切换状态' });
+    }
     const key = JSON.stringify([shot.uid, stage]);
-    if (seen.has(key) || cell.status === status) continue;
+    if (seen.has(key) || (cell.status === status && status !== 'rework')) continue;
     seen.add(key);
-    const previous = db.shots[index];
     const time = nowTimeBJ();
     const entry = {
       id: randomUUID(), authorId: actor.id, time, user: actor.name, action: '批量切换状态',
       fromStatus: cell.status, toStatus: status, images: []
     };
-    entry.comment = historyStatusText(entry);
+    entry.comment = status === 'rework' ? defaultReworkComment(stage) : historyStatusText(entry);
     (cell.history ??= []).push(entry);
     cell.status = status;
+    if (status === 'rework') {
+      cell.latestComment = entry.comment;
+      cell.latestImages = [];
+    }
     if (image && status === 'approved') {
       const video = reviewCell(shot, stage, 'video');
-      if (video?.status === 'locked') video.status = 'todo';
+      if (video?.status === 'locked' && getActiveVfxStage(shot) === 'done') video.status = 'todo';
     }
-    syncStageReviews(previous, shot, actor.name, time, actor.id);
     ensureHistoryIds(shot, db.users);
     changed++;
   }
@@ -688,8 +859,11 @@ function advanceEpisodeStage(req, res, from) {
     return res.status(404).json({ ok: false, error: '未找到镜头' });
   }
 
-  const includeUnapproved = from === 'draft' && uid === undefined && onlyApproved === false;
-  let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0;
+  const includeUnapproved = target.key !== 'done' && uid === undefined && onlyApproved === false;
+  if (includeUnapproved && !canApproveTrack(actor, 'video')) {
+    return res.status(403).json({ ok: false, error: '仅视频审核人可以跳过通过条件' });
+  }
+  let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0, waitingForVfx = 0;
   const time = nowTimeBJ();
   const shots = db.shots.map(shot => {
     if ((shot.episode || defaultEpisode) !== episode || (uid !== undefined && shot.uid !== uid)) return shot;
@@ -701,13 +875,20 @@ function advanceEpisodeStage(req, res, from) {
       notStarted++;
       return shot;
     }
+    if (getActiveVfxStage(shot) !== 'done') {
+      waitingForVfx++;
+      return shot;
+    }
     const approved = isReviewStageApproved(shot, from);
     if (!approved && !includeUnapproved) {
       notApproved++;
       return shot;
     }
     const next = structuredClone(shot);
-    if (includeUnapproved && !approved) next.screeningForced = true;
+    if (includeUnapproved && !approved) {
+      if (target.key === 'screening') next.screeningForced = true;
+      if (target.key === 'director') next.directorForced = true;
+    }
     if (target.key === 'done') {
       next.finalized = true;
     } else {
@@ -724,10 +905,10 @@ function advanceEpisodeStage(req, res, from) {
     changed++;
     return next;
   });
-  const body = `${episode} 已推进 ${changed} 个，已进入${target.label}或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个，尚未进入当前环节 ${notStarted} 个`;
+  const body = `${episode} 已推进 ${changed} 个，已进入${target.label}或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个，尚未进入当前环节 ${notStarted} 个，等待特效通过 ${waitingForVfx} 个`;
   const feedback = { title: `整集推进至${target.label}`, body };
   if (changed) commitState({ ...db, shots }, actor);
-  res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, feedback, state: publicState() });
+  res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, waitingForVfx, feedback, state: publicState() });
 }
 
 app.post('/api/reviews/advance-stage', requireUser, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, req.body.from));
@@ -938,11 +1119,14 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
     const validStage = ['draft', 'director'].includes(stageKey) || (stageKey === 'screening' && trackKey !== 'vfx');
     if (!validTrack || !validStage || (trackKey !== 'vfx' && !hasReviewStageStarted(shot, stageKey)) || !safeSegment(ep) || !safeSegment(shot.id)
-        || (image && !safeSegment(assigneeLabel(getAssignee(shot, 'image')))) || !uploaded.length || (!image && uploaded.length > 1)) {
+        || (image && !safeSegment(imageArchiveMaker(shot))) || !uploaded.length || (!image && uploaded.length > 1)) {
       return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
     }
     const user = sessionUser(sessionToken(req));
     if (!user) return res.status(401).json({ ok: false, error: '请重新登录' });
+    if (trackKey === 'video' && getActiveVfxStage(shot) !== 'done') {
+      return res.status(400).json({ ok: false, error: '请先完成特效审核，再提交混制' });
+    }
     if (!(user.perms?.all || user.perms?.manage || getAssignee(shot, trackKey) === user.name)) {
       return res.status(403).json({ ok: false, error: '制作人员已变更或无权上传' });
     }
@@ -1005,6 +1189,13 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     }
 
     replaceFiles(replacements, stamp);
+    const now = Date.now();
+    for (const [key, upload] of recentReviewUploads) {
+      if (upload.expiresAt <= now) recentReviewUploads.delete(key);
+    }
+    recentReviewUploads.set(reviewUploadKey(shot, stageKey, trackKey, user), {
+      version: verNum, files: savedFiles, expiresAt: now + 30 * 60 * 1000
+    });
     res.json({ ok: true, targetDir, files: savedFiles, historyFiles: historyFiles.length ? historyFiles : savedFiles, baselineRecord });
   } catch (err) {
     res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });

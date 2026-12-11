@@ -2,7 +2,7 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
-const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
+const { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, defaultReworkComment, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, getActiveVfxStage, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
 
 let db = null;
 let currentRole = '';
@@ -65,7 +65,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
+  '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/vfx-approve', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -260,14 +260,15 @@ window.addEventListener('pageshow', event => {
 function showToast(title, body, task) {
   const c = document.getElementById('toastContainer');
   const el = document.createElement('div');
-  el.className = 'toast';
+  const imageRevision = task?.kind === 'image-revision';
+  el.className = imageRevision ? 'toast image-revision-toast' : 'toast';
   if (task?.shotUid) {
     el.dataset.shotUid = task.shotUid;
     el.dataset.track = task.track;
     el.dataset.maker = task.maker;
   }
   const heading = document.createElement('strong');
-  heading.textContent = `🔔 ${title}`;
+  heading.textContent = `${imageRevision ? '⚠' : '🔔'} ${title}`;
   const message = document.createElement('div');
   message.textContent = body;
   message.style.cssText = 'color:var(--muted);margin-top:3px;';
@@ -305,8 +306,13 @@ function getVidReviewers() {
 }
 function canReviewTrack(tk) { return tk === 'image' ? hasPerm('imgReview') : hasPerm('vidReview'); }
 function latestReviewComment(cell) {
-  const text = cell.latestComment || '';
+  let text = cell.latestComment || '';
+  if (cell.status === 'approved' && cell.directApproval) {
+    text = text.split('\n').filter(line => line !== '氛围帧有返修').join('\n');
+  }
   const entry = cell.history?.at(-1);
+  if (cell.status === 'rework' && entry?.toStatus === 'rework' && entry.comment
+    && entry.comment !== historyStatusText(entry)) return entry.comment;
   // Older submissions stored a maker-name prefix in the preview as well as the actual comment.
   if (entry?.action?.startsWith('提交 V') && entry.comment && text.endsWith(`：${entry.comment}`)) return entry.comment;
   return text;
@@ -333,7 +339,8 @@ function getActiveStageKey(shot) {
 }
 function getNextStage(shot, key) {
   const next = STAGES[STAGES.findIndex(stage => stage.key === key) + 1];
-  if (next && isStageDone(shot, key) && !hasReviewStageStarted(shot, next.key)) return next;
+  if (next && getActiveVfxStage(shot) === 'done' && isStageDone(shot, key)
+    && !hasReviewStageStarted(shot, next.key)) return next;
 }
 function canAdvanceStage() {
   return isAdmin() || canReviewTrack('image') || canReviewTrack('video');
@@ -349,10 +356,13 @@ window.advanceShotStage = async (id, key) => {
   showToast(`已推进至${next.label}`, id);
   if (getActiveEpisode() === episode && episodeStage === key) switchEpisode(episode);
 };
-function getActiveVfxKey(shot) {
-  if (shot.vfx.draft.status !== 'approved') return 'draft';
-  if (shot.vfx.director.status !== 'approved') return 'director';
-  return 'done';
+function displayedVfxStage(shot, stage) {
+  return stage === getActiveStageKey(shot) && stage !== 'done' ? getActiveVfxStage(shot) : 'done';
+}
+
+function canAssignMaker(shot, field) {
+  if (field === 'vfxAssignee') return shot.hasVfx;
+  return field !== 'vidAssignee' || getActiveVfxStage(shot) === 'done';
 }
 function getCell(shot, sk, tk) { return tk === 'vfx' ? shot.vfx[sk] : shot.stages[sk][tk]; }
 
@@ -371,12 +381,8 @@ function recordStatusChange(cell, nextStatus, { user = currentRole, action = '�
 
 function recordReviewStatus(shot, stageKey, trackKey, status, details) {
   const cell = getCell(shot, stageKey, trackKey);
-  const linked = trackKey !== 'vfx' && stageKey !== 'draft'
-    && ((trackKey === 'image' && status === 'rework') || (trackKey === 'video' && status === 'approved'));
-  const previous = linked && { stages: { [stageKey]: structuredClone(shot.stages[stageKey]) } };
-  const changed = recordStatusChange(cell, status, details);
-  if (changed && previous) syncStageReviews(previous, shot, details?.user || currentRole, nowTimeBJ(), getCurrentUser()?.id);
-  return changed;
+  if (status === 'approved' && !canReviewTrack(trackKey)) return false;
+  return recordStatusChange(cell, status, details);
 }
 
 async function uploadCommentImage(file) {
@@ -584,26 +590,26 @@ function renderMasterTable() {
   const list = getVisibleShots();
   tbody.innerHTML = list.map(shot => {
     const ak = getDisplayedStage(shot);
-    const done = ak === 'done' || isStageDone(shot, ak);
+    const handedOff = ak !== 'done' && isHandedOff(shot, ak);
+    const done = ak === 'done' || handedOff || isStageDone(shot, ak);
     const next = done && ak !== 'done' && getActiveStageKey(shot) === ak && getNextStage(shot, ak);
     const stLabel = STAGES.find(x => x.key === ak).label;
     const lyCls = shot.ly.animFixState === 'needs_fix' ? 'alert-red' : (shot.ly.animFixState === 'wait_img_reviewer' ? 'alert-amber' : '');
-    const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">🔴 拍屏返修</span>' : (shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">🟠 待图审确认</span>' : '<span style="color:var(--muted);">正常</span>');
+    const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">拍屏返修</span>'
+      : shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">待图审确认</span>' : '';
+    const shortShotId = shot.id.match(/SC\d+[a-z]*/gi)?.at(-1)?.toUpperCase() || '—';
 
-    const vfxAk = shot.hasVfx ? getActiveVfxKey(shot) : 'done';
-    const handedOff = ak !== 'done' && isHandedOff(shot, ak);
-    const vfxInProg = ak === 'draft' && !handedOff && shot.hasVfx && vfxAk !== 'done';
-    const vfxDone = shot.hasVfx && vfxAk === 'done';
+    const vfxAk = displayedVfxStage(shot, ak);
+    const vfxInProg = vfxAk !== 'done';
+    const vfxDone = shot.hasVfx && getActiveVfxStage(shot) === 'done';
+    const videoAssignable = canAssignMaker(shot, 'vidAssignee');
+    const makerField = videoAssignable ? 'vidAssignee' : 'vfxAssignee';
     const vfxMaker = getAssignee(shot, 'vfx');
-    const vfxLabel = vfxMaker ? (shot.vfxAssignee == null ? `${vfxMaker}（跟随混制）` : vfxMaker) : '未分配';
-    const vfxPicker = `openMakerPicker(event,${inlineArg(shot.id)},'vfxAssignee')`;
-    const vidMakerCell = `
-      <div style="min-height:22px;">${escapeHtml(assigneeLabel(getAssignee(shot, 'video')))}</div>
-      ${shot.hasVfx ? `<div class="vfx-maker">
-        <span>✨ 特效</span>
-        ${admin ? `<button type="button" onclick="${vfxPicker}" ondblclick="event.stopPropagation()" data-vfx-maker title="分配或清空特效制作人">${escapeHtml(vfxLabel)}</button>` : `<span>${escapeHtml(vfxLabel)}</span>`}
-      </div>` : ''}
-    `;
+    const vidMakerCell = videoAssignable
+      ? `<div style="min-height:22px;">${escapeHtml(getAssignee(shot, 'video'))}</div>`
+      : `<div class="vfx-maker"><span>✨ 特效</span>
+        ${admin ? `<button type="button" onclick="openMakerPicker(event,${inlineArg(shot.id)},'vfxAssignee')" ondblclick="event.stopPropagation()" title="分配特效制作人">${escapeHtml(vfxMaker || '选择人员')}</button>` : `<span>${escapeHtml(vfxMaker)}</span>`}
+      </div>`;
 
     const renderSub = (track, stage = displayedReviewStage(shot), title = '') => {
       const cell = getCell(shot, stage, track);
@@ -633,7 +639,7 @@ function renderMasterTable() {
       : `${collapsedVfx}${renderSub('video')}`;
 
     const imageRevisionNotice = shot.imageRevisionNotices?.[displayedReviewStage(shot)]
-      ? '<div class="image-revision-notice">氛围帧已修改</div>' : '';
+      ? '<div class="image-revision-notice"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 4.4 2.8 18a1.8 1.8 0 0 0 1.6 2.6h15.2a1.8 1.8 0 0 0 1.6-2.6L13.7 4.4a1.9 1.9 0 0 0-3.4 0Z"/></svg><span>氛围帧已修改</span></div>' : '';
 
     const defBadges = (shot.deferredIssues || []).filter(d => !d.resolved).map(d => `<span class="badge b-amber" style="margin-top:4px;">📌 留待${d.targetStage === 'screening' ? '审片' : '导审'}</span>`).join('');
 
@@ -654,13 +660,13 @@ function renderMasterTable() {
           : `<div class="stage-waiting">等待${next.label}中</div>`) : ''}
         ${noteHtml}
       </td>
-      <td><div class="sub-card ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})"><div style="display:flex;justify-content:space-between;"><span>📁 ${escapeHtml(shot.ly.folder)}</span><span style="color:#60a5fa;">▶</span></div><div style="margin-top:4px;">${lyTag}</div></div></td>
+      <td><div class="sub-card ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})"><div style="display:flex;justify-content:space-between;"><span class="mono">${escapeHtml(shortShotId)}</span><span aria-hidden="true" style="color:#60a5fa;">▶</span></div>${lyTag ? `<div style="margin-top:4px;">${lyTag}</div>` : ''}</div></td>
       <td data-batch-field="imgAssignee" data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
-        <div style="min-height:22px;">${escapeHtml(assigneeLabel(getAssignee(shot, 'image')))}</div>
+        <div style="min-height:22px;">${escapeHtml(getAssignee(shot, 'image'))}</div>
       </td>
-      <td class="review-cell" data-batch-field="image" data-shot="${escapeHtml(shot.id)}">${renderSub('image')}</td>
-      <td data-batch-field="vidAssignee" data-col="vidAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'vidAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'vidAssignee')" onmouseenter="onCellMouseEnter('vidAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('vidAssignee', shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
-      <td class="review-cell" data-batch-field="video" data-shot="${escapeHtml(shot.id)}">${imageRevisionNotice}${vidReviewCell}</td>
+      <td class="review-cell" ${!handedOff && ak !== 'done' ? 'data-batch-field="image"' : ''} data-shot="${escapeHtml(shot.id)}">${renderSub('image')}</td>
+      <td data-batch-field="${makerField}" data-col="${makerField}" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,${inlineArg(makerField)},${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},${inlineArg(makerField)})" onmouseenter="onCellMouseEnter(${inlineArg(makerField)},${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected(makerField, shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
+      <td class="review-cell" ${vfxInProg ? 'data-batch-field="vfx"' : (!handedOff && ak !== 'done' && videoAssignable ? 'data-batch-field="video"' : '')} data-shot="${escapeHtml(shot.id)}">${imageRevisionNotice}${vidReviewCell}</td>
     </tr>`;
   }).join('') + (admin ? `<tr><td data-col="id" data-shot="__NEW__" onmousedown="onCellMouseDown(event,'id','__NEW__')" class="mono cursor-cell ${isCellSelected('id', '__NEW__') ? 'cell-selected' : ''}" style="color:#60a5fa;">+ Ctrl+V 粘贴新镜头</td><td colspan="5" style="color:var(--muted);">单击此处按 Ctrl+V 可粘贴 Excel 整列镜头号</td></tr>` : '');
   syncSelClasses();
@@ -915,7 +921,7 @@ document.getElementById('btnDragOriginal').ondragstart = (e) => {
   else showToast('拖出原图', fp || '当前文件尚未归档到共享盘，无法拖出原图');
 };
 window.openLyDrawer = (id) => { closeDrawer(); lyFrame = 1; drawerMode = 'ly'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id }; setDrawerOpen(true); renderDrawer(); };
-window.openTaskDrawer = (id, sk, tk) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; setDrawerOpen(true); renderDrawer(); };
+window.openTaskDrawer = (id, sk, tk, vfxApprovalRequested = false) => { closeDrawer(); lyFrame = 1; drawerMode = 'task'; compareMode = false; verCompareMode = false; selectedTask = { episode: getActiveEpisode(), shotId: id, stageKey: sk, trackKey: tk, vfxApprovalRequested }; activeFileIndex = 0; viewingVersionIdx = null; stagedFiles = []; commentImages = []; setDrawerOpen(true); renderDrawer(); };
 function setDrawerOpen(open) {
   document.documentElement.classList.toggle('drawer-open', open);
   document.getElementById('page-main').inert = open;
@@ -986,7 +992,7 @@ function renderDrawer() {
     lyPane.classList.remove('hidden'); reviewPane.classList.add('hidden');
     document.getElementById('reviewVideo').pause();
     document.getElementById('dwActionPanel').classList.add('hidden'); document.getElementById('dwHistoryWrap').classList.add('hidden');
-    document.getElementById('dwStageLabel').textContent = 'LY 拍屏序列帧';
+    document.getElementById('dwStageLabel').textContent = '拍屏序列帧';
     document.getElementById('dwPathBar').textContent = `${db.config.lyRoot}\\${shot.ly.folder}`;
     drawLyCanvas(shot); return;
   }
@@ -1196,7 +1202,16 @@ function renderDrawer() {
   };
 
   const panel = document.getElementById('dwActionPanel');
-  if (meta.queue === 'production') {
+  const vfxStage = getActiveVfxStage(shot);
+  const directApproval = canRev && trackKey !== 'vfx' && !handedOff
+    && (trackKey !== 'video' || vfxStage === 'done')
+    && (meta.queue === 'production' || cell.status === 'locked');
+  const vfxRecovery = trackKey === 'vfx' && shot.hasVfx && stageKey === 'director' && vfxStage === 'done'
+    && (!getAssignee(shot, 'video') || shot.stages[getActiveStageKey(shot)]?.video?.status === 'locked');
+  const vfxApproval = trackKey === 'vfx' && canRev && (vfxRecovery || (selectedTask.vfxApprovalRequested && vfxStage === stageKey));
+  if (handedOff) {
+    panel.textContent = '已交接至下一环节';
+  } else if (meta.queue === 'production' && !vfxApproval) {
     panel.innerHTML = !canUp ? `<div style="text-align:center;color:var(--muted);">🔒 仅 ${escapeHtml(assigneeLabel(assignee))} 或审核人可上传</div>` : `
       <div class="media-upload-controls">
         ${curFileUrl && canStageMedia ? `<button type="button" id="pickPresentMedia" title="选择文件" aria-label="选择文件">${filePickerIcon}</button>` : ''}
@@ -1292,9 +1307,14 @@ function renderDrawer() {
         }
       };
     }
-  } else if (meta.queue === 'review' && cell.status !== 'wait_confirm') {
+  } else if (vfxApproval || (meta.queue === 'review' && cell.status !== 'wait_confirm')) {
+    const showVfxMaker = trackKey === 'vfx' && stageKey === 'director';
+    const vfxMaker = getAssignee(shot, 'vfx');
+    const currentVideoMaker = getAssignee(shot, 'video');
+    const recipients = showVfxMaker ? [...new Set([vfxMaker, currentVideoMaker, currentRole, ...getVidMakers()])]
+      .filter(name => getUsers().some(user => user.name === name && user.status !== 'pending')) : [];
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#fbbf24;">⏳ 等待 ${escapeHtml(reviewer)} 审核</div>` : `
-      ${trackKey === 'vfx' && stageKey === 'director' ? `<div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:#fbbf24;">✨ 特效通过后推送给：</span><select id="vfxNextMaker">${[...new Set(['', getAssignee(shot, 'video'), ...getVidMakers()])].map(u => `<option value="${escapeHtml(u)}" ${u === getAssignee(shot, 'video') ? 'selected' : ''}>${escapeHtml(assigneeLabel(u))}</option>`).join('')}</select></div>` : ''}
+      ${showVfxMaker ? `<div style="display:flex;justify-content:space-between;align-items:center;"><label for="vfxNextMaker" style="color:#fbbf24;">特效通过后推送给</label><select id="vfxNextMaker" required><option value="" disabled>选择接手人</option>${recipients.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}${name === currentRole ? '（本人）' : ''}</option>`).join('')}</select></div>` : ''}
       <div id="reviewCommentComposer" class="review-comment-composer">
         <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见，可粘贴或拖入图片..."></textarea>
         <button id="btnAddCmtImg" type="button" title="附上意见图片" aria-label="附上意见图片">${attachmentIcon}</button>
@@ -1315,8 +1335,15 @@ function renderDrawer() {
       pushLy.checked = Boolean(task.pushLy);
       pushLy.onchange = () => { task.pushLy = pushLy.checked; };
       const reject = document.getElementById('btnReject');
+      const nextMaker = document.getElementById('vfxNextMaker');
+      if (nextMaker) {
+        nextMaker.value = task.vfxNextMaker ?? (recipients.includes(currentVideoMaker) ? currentVideoMaker : '');
+        nextMaker.onchange = () => { task.vfxNextMaker = nextMaker.value; };
+      }
+      if (vfxRecovery) reject.classList.add('hidden');
       const approve = document.getElementById('btnApprove');
-      reject.disabled = approve.disabled = Boolean(task.pendingCommentUploads || drawerReworkTask === task);
+      if (vfxRecovery) approve.textContent = '推送混制';
+      reject.disabled = approve.disabled = Boolean(task.pendingCommentUploads || drawerReworkTask === task || task.vfxSaving);
       input.value = window._draftCommentText || '';
       input.oninput = () => { window._draftCommentText = input.value; };
       const uploadCmtFile = async (file) => {
@@ -1345,14 +1372,31 @@ function renderDrawer() {
       };
       const approveReview = async () => {
         const msg = document.getElementById('dwCommentInput').value.trim();
+        if (trackKey === 'vfx') {
+          if (task.vfxSaving || task.pendingCommentUploads || (nextMaker && !nextMaker.reportValidity())) return;
+          task.vfxSaving = true;
+          reject.disabled = approve.disabled = true;
+          try {
+            const result = await writeReview('/api/reviews/vfx-approve', {
+              uid: shot.uid, stage: stageKey, maker: nextMaker?.value, comment: msg, images: [...commentImages], pushLy: pushLy.checked
+            });
+            if (result && selectedTask === task) {
+              closeDrawer();
+              showToast(stageKey === 'draft' ? '已推进至特效导审' : '已推送混制', nextMaker?.value || shot.id);
+            }
+          } finally {
+            task.vfxSaving = false;
+            if (selectedTask === task) renderDrawer();
+          }
+          return;
+        }
         const imgs = [...commentImages]; commentImages = [];
         window._draftCommentText = '';
         if (pushLy.checked) { shot.ly.animFixState = 'needs_fix'; shot.ly.animFixNote = msg || '动画需修改'; }
         cell.latestComment = `${reviewer}：${msg || '通过'}`; cell.latestImages = imgs;
         recordReviewStatus(shot, stageKey, trackKey, 'approved', { action: '审核通过', comment: msg || '通过', images: imgs });
-        if (trackKey === 'vfx' && stageKey === 'draft') shot.vfx.director.status = 'todo';
-        else if (trackKey === 'vfx' && stageKey === 'director') { shot.vidAssignee = document.getElementById('vfxNextMaker')?.value ?? shot.vidAssignee; shot.stages.draft.video.status = 'todo'; closeDrawer(); }
-        else if (trackKey === 'image' && shot.stages[stageKey].video.status === 'locked') shot.stages[stageKey].video.status = 'todo';
+        if (trackKey === 'image' && shot.stages[stageKey].video.status === 'locked'
+          && getActiveVfxStage(shot) === 'done') shot.stages[stageKey].video.status = 'todo';
         else if (trackKey === 'video') closeDrawer();
         await pushState();
       };
@@ -1381,7 +1425,12 @@ function renderDrawer() {
     `;
     if (canRev) {
       bindDrawerRework('btnConfirmRework', 'dwConfirmNote', cell, '确认返修');
-      document.getElementById('btnDismissRework').onclick = async () => { cell.status = 'approved'; cell.escalatedFromVideo = false; await pushState(); };
+      document.getElementById('btnDismissRework').onclick = async () => {
+        if (!canReviewTrack(trackKey)) return;
+        cell.escalatedFromVideo = false;
+        recordReviewStatus(shot, stageKey, trackKey, 'approved', { action: '无需返修' });
+        await pushState();
+      };
     }
   } else if (cell.status === 'approved' && canRev) {
     panel.innerHTML = `
@@ -1392,6 +1441,25 @@ function renderDrawer() {
     bindDrawerRework('btnReopen', 'dwReopenNote', cell, '撤回通过·继续返修');
   } else {
     panel.innerHTML = `<div style="text-align:center;color:var(--muted);">${meta.label}</div>`;
+  }
+
+  if (directApproval) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-success';
+    button.textContent = '直接通过';
+    button.onclick = async () => {
+      if (!canReviewTrack(trackKey)) return;
+      button.disabled = true;
+      cell.latestComment = '通过';
+      cell.latestImages = [];
+      if (!recordReviewStatus(shot, stageKey, trackKey, 'approved', { action: '直接通过', comment: '通过' })) return;
+      if (trackKey === 'image' && shot.stages[stageKey].video.status === 'locked' && vfxStage === 'done') {
+        shot.stages[stageKey].video.status = 'todo';
+      }
+      await pushState();
+    };
+    panel.append(button);
   }
 
   const history = document.getElementById('dwHistoryDetails');
@@ -1516,8 +1584,7 @@ window.decideLy = (id, needImg) => {
 function isCellSelected(col, shotId) { return selCol === col && selShots.has(shotId); }
 function syncSelClasses() {
   for (const cell of document.querySelectorAll('#masterTableBody td[data-shot]')) {
-    const field = selCol === 'vfxAssignee' && cell.querySelector('[data-vfx-maker]')
-      ? 'vfxAssignee' : (cell.dataset.col || cell.dataset.batchField);
+    const field = cell.dataset.col || cell.dataset.batchField;
     cell.classList.toggle('cell-selected', isCellSelected(field, cell.dataset.shot));
   }
 }
@@ -1559,14 +1626,14 @@ window.onCellMouseEnter = (col, shotId) => {
 window.addEventListener('mouseup', () => { isDraggingSel = false; });
 
 function hasEditableSelection() {
-  return ['id', 'imgAssignee', 'vidAssignee', 'vfx'].includes(selCol) && selShots.size > 0;
+  return ['id', 'imgAssignee', 'vidAssignee', 'vfxAssignee', 'vfx'].includes(selCol) && selShots.size > 0;
 }
 function applyPaste(values) {
   if (!isAdmin() || !hasEditableSelection() || !values.length) return;
   const setVal = (shot, raw) => {
     if (selCol === 'vfx') shot.hasVfx = ['是', '1', 'true', 'y', '特效', '有'].includes(raw.toLowerCase());
     else if (selCol === 'id') { shot.id = raw; shot.ly.folder = raw; }
-    else shot[selCol] = raw;
+    else if (canAssignMaker(shot, selCol)) shot[selCol] = raw;
   };
   if (selCol === 'id' && selShots.has('__NEW__')) {
     values.forEach(raw => {
@@ -1693,11 +1760,11 @@ function renderTodoFloat() {
       if (!needsProduction && !needsReview) return;
       items.push({ shotId: s.id, episode, sk, tk, label: `${label}（${statusLabel}）`, sub: [`制作：${assigneeLabel(maker)}`, latestReviewComment(cell)].filter(Boolean).join(' · ') });
     };
-    const vk = s.hasVfx ? getActiveVfxKey(s) : 'done';
+    const vk = getActiveVfxStage(s);
     if (vk !== 'done') addTask(vk, 'vfx', '✨ 特效');
     if (ak !== 'done') {
       addTask(ak, 'image', '🖼 图片');
-      addTask(ak, 'video', '🎬 视频');
+      if (vk === 'done') addTask(ak, 'video', '🎬 视频');
     }
   });
   document.getElementById('todoFloatBadge').textContent = items.length;
@@ -2067,7 +2134,7 @@ advanceStageButton.onclick = () => {
   document.getElementById('advanceStageTitle').textContent = `一键${target.label}`;
   const sourceLabel = STAGES.find(({ key }) => key === from).label;
   document.getElementById('advanceStageScope').textContent = `${episode} 将把符合条件的镜头从${sourceLabel}推进至${target.label}，并保留原环节的审核记录。`;
-  document.getElementById('onlyApprovedStageOption').classList.toggle('hidden', from !== 'draft');
+  document.getElementById('onlyApprovedStageOption').classList.toggle('hidden', target.key === 'done' || !canReviewTrack('video'));
   onlyApprovedStage.checked = true;
   advanceStageDialog.showModal();
 };
@@ -2080,12 +2147,12 @@ document.getElementById('advanceStageForm').onsubmit = async event => {
   button.disabled = true;
   try {
     const result = await writeReview('/api/reviews/advance-stage', {
-      episode, from, onlyApproved: from !== 'draft' || onlyApprovedStage.checked
+      episode, from, onlyApproved: nextEpisodeStage(from).key === 'done' || !canReviewTrack('video') || onlyApprovedStage.checked
     });
     if (!result) return;
     advanceStageDialog.close();
     showToast(result.feedback.title, result.feedback.body);
-    if (result.changed && getActiveEpisode() === episode && episodeStage === from) {
+    if (result.changed && getActiveEpisode() === episode && (!episodeStage || episodeStage === from)) {
       expandedEpisodes.add(episode);
       switchEpisode(episode, nextEpisodeStage(from).key);
     }
@@ -2510,7 +2577,7 @@ function getFilterGroups(col) {
   const values = new Set(getStageShots().flatMap(shot => shotFilterValues(shot)[col]));
   for (const value of excludedOptions.get(col) || []) values.add(value);
   if (col === 'imgMaker' || col === 'vidMaker') {
-    return values.size ? [[...values].map(name => [name, name || '未分配'])] : [];
+    return values.size ? [[...values].map(name => [name, name || '空白'])] : [];
   }
   return (filterGroups[col] || []).map(group => group.filter(([value]) => values.has(value))).filter(group => group.length);
 }
@@ -2522,7 +2589,7 @@ function hasShotFilters() {
 function shotFilterValues(shot) {
   const stage = getDisplayedStage(shot);
   const handedOff = stage !== 'done' && isHandedOff(shot, stage);
-  const vfxStage = stage === 'draft' && !handedOff && shot.hasVfx ? getActiveVfxKey(shot) : 'done';
+  const vfxStage = displayedVfxStage(shot, stage);
   const review = track => {
     const vfx = track === 'video' && vfxStage !== 'done';
     const key = vfx ? vfxStage : displayedReviewStage(shot);
@@ -2531,8 +2598,9 @@ function shotFilterValues(shot) {
     const status = handedOff ? 'approved' : statusCode(getCell(shot, key, reviewTrack).status);
     return [latestReviewComment(preview) || preview.latestImages?.length ? 'has' : 'none', Object.hasOwn(statuses, status) ? status : 'locked'];
   };
-  const makers = [getAssignee(shot, 'video')];
-  if (shot.hasVfx) makers.push(getAssignee(shot, 'vfx') || '');
+  const videoAssignable = canAssignMaker(shot, 'vidAssignee');
+  const makers = [getAssignee(shot, videoAssignable ? 'video' : 'vfx')];
+  if (videoAssignable && shot.hasVfx && getAssignee(shot, 'vfx')) makers.push(getAssignee(shot, 'vfx'));
   return {
     vfx: [shot.hasVfx ? 'yes' : 'no'],
     ly: [shot.ly.animFixState && shot.ly.animFixState !== 'none' ? 'fix' : 'ok'],
@@ -2602,23 +2670,24 @@ window.openMakerPicker = (event, shotId, field) => {
 };
 function openMakerMenu(e, field, shots, selection) {
   const menu = document.getElementById('makerPickerMenu');
+  shots = shots.filter(shot => canAssignMaker(shot, field));
   if (!menu || !shots.length) return;
   const episode = shots[0].episode || db.config.episode;
   const activeEpisode = getActiveEpisode();
   const list = field === 'imgAssignee' ? getImgMakers() : getVidMakers();
-  const title = selection ? `<div class="picker-title">为 ${shots.length} 个镜头分配人员</div>` : '';
-  const inherit = field === 'vfxAssignee' ? '<button type="button" data-maker-choice="inherit">跟随混制制作人</button>' : '';
-  menu.innerHTML = title + inherit + '<button type="button" data-maker-choice="">未分配</button>' +
-    list.map(name => `<button type="button" data-maker-choice="${escapeHtml(name)}" data-maker-name>👤 ${escapeHtml(name)}</button>`).join('');
+  const track = { imgAssignee: 'image', vidAssignee: 'video', vfxAssignee: 'vfx' }[field];
+  const title = `<div class="picker-title">${trackLabels[track]}制作人员${selection ? ` · ${shots.length} 个镜头` : ''}</div>`;
+  menu.innerHTML = title + '<button type="button" data-maker-choice="">清空人员</button>' +
+    list.map(name => `<button type="button" data-maker-choice="${escapeHtml(name)}">👤 ${escapeHtml(name)}</button>`).join('');
   for (const button of menu.querySelectorAll('[data-maker-choice]')) {
     button.onclick = async () => {
       menu.classList.add('hidden');
       if (!isAdmin() || getActiveEpisode() !== activeEpisode) return;
       const value = button.dataset.makerChoice;
-      const assignee = !button.hasAttribute('data-maker-name') && value === 'inherit' ? null : value;
+      const assignee = value;
       const ids = new Set(shots.map(shot => shot.uid || shot.id));
       const changed = db.shots.filter(shot => (shot.episode || db.config.episode) === episode && ids.has(shot.uid || shot.id)
-        && (field !== 'vfxAssignee' || shot.hasVfx) && shot[field] !== assignee);
+        && canAssignMaker(shot, field) && shot[field] !== assignee);
       if (!changed.length) { if (selection === selShots) clearCellSelection(); return; }
       for (const shot of changed) shot[field] = assignee;
       if (await pushState() && selection === selShots) clearCellSelection();
@@ -2711,27 +2780,37 @@ const batchMenu = document.getElementById('makerPickerMenu');
 
 function canBatchField(field) {
   if (field === 'image') return hasPerm('manage') || canReviewTrack('image');
-  if (field === 'video') return hasPerm('manage') || canReviewTrack('video');
+  if (field === 'video' || field === 'vfx') return hasPerm('manage') || canReviewTrack('video');
   return isAdmin();
 }
 
 function batchCells(field) {
-  const column = field === 'vfxAssignee' ? 'vidAssignee' : field;
-  return [...batchTable.querySelectorAll(`td[data-batch-field="${column}"]`)]
-    .filter(cell => field !== 'vfxAssignee' || cell.querySelector('[data-vfx-maker]'));
+  return [...batchTable.querySelectorAll(`td[data-batch-field="${field}"]`)];
 }
 
 function openBatchStatusMenu(event, track, shots, selection) {
-  const targets = shots.map(shot => ({ uid: shot.uid, stage: displayedReviewStage(shot) }));
-  const label = track === 'image' ? '氛围帧' : '视频';
-  const choices = track === 'image' ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
-  batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.map(status =>
+  const episode = getActiveEpisode();
+  const targets = shots.map(shot => ({
+    uid: shot.uid, shotId: shot.id, episode, trackKey: track,
+    stageKey: track === 'vfx' ? getActiveVfxStage(shot) : displayedReviewStage(shot)
+  }));
+  const label = trackLabels[track];
+  const choices = track === 'vfx' ? ['rework']
+    : track === 'image' ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
+  batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.filter(status => status !== 'approved' || canReviewTrack(track)).map(status =>
     `<button type="button" data-batch-status="${status}">${getStatusMeta(status).label}</button>`
   ).join('');
   for (const button of batchMenu.querySelectorAll('[data-batch-status]')) {
-    button.onclick = async () => {
+    button.onclick = async event => {
       batchMenu.classList.add('hidden');
-      const saved = await writeReview(`/api/reviews/${track}-status`, { targets, status: button.dataset.batchStatus });
+      const status = button.dataset.batchStatus;
+      if (status === 'rework') {
+        openQuickRework(event, targets);
+        return;
+      }
+      const saved = await writeReview(`/api/reviews/${track}-status`, {
+        targets: targets.map(({ uid, stageKey }) => ({ uid, stage: stageKey })), status
+      });
       if (saved && selection === selShots) clearCellSelection();
     };
   }
@@ -2751,7 +2830,7 @@ document.addEventListener('mousedown', event => {
     if (!cell?.dataset.col || cell.dataset.col !== selCol) clearCellSelection();
     return;
   }
-  const field = event.target.closest('[data-vfx-maker]') ? 'vfxAssignee' : cell.dataset.batchField;
+  const field = cell.dataset.batchField;
   if (!canBatchField(field)) { clearCellSelection(); return; }
   event.preventDefault();
   batchMenu.classList.add('hidden');
@@ -2789,7 +2868,7 @@ document.addEventListener('mouseup', event => {
   const visible = new Set(batchCells(field).map(cell => cell.dataset.shot));
   const shots = getEpShots().filter(shot => visible.has(shot.id) && selShots.has(shot.id));
   if (!shots.length) { clearCellSelection(); return; }
-  if (field === 'image' || field === 'video') openBatchStatusMenu(event, field, shots, selShots);
+  if (field === 'image' || field === 'video' || field === 'vfx') openBatchStatusMenu(event, field, shots, selShots);
   else openMakerMenu(event, field, shots, selShots);
 });
 document.addEventListener('contextmenu', event => {
@@ -2811,7 +2890,8 @@ window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiv
   if (!menu || !shot) return;
   const cell = getCell(shot, stageKey, trackKey);
   if (!cell) return;
-  menu.innerHTML = QUICK_STATUSES.filter(status => allowQuickRework || status !== 'rework').map(status =>
+  menu.innerHTML = QUICK_STATUSES.filter(status => (allowQuickRework || status !== 'rework')
+    && (status !== 'approved' || canReviewTrack(trackKey))).map(status =>
     `<button ${cell.status === status ? `aria-current="true" ${status === 'rework' ? '' : 'disabled'}` : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)},event)" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status).label}</button>`
   ).join('');
   menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 140)) + 'px';
@@ -2822,8 +2902,15 @@ window.setQuickStatus = (shotId, stageKey, trackKey, nextStatus, episode = getAc
   if (!isAdmin() || !QUICK_STATUSES.includes(nextStatus)) return;
   const shot = findShot(shotId, episode);
   const cell = shot && getCell(shot, stageKey, trackKey);
-  if (!cell) return;
-  if (nextStatus === 'rework') openQuickRework(event, { shotId, stageKey, trackKey, episode });
+  if (!cell || (nextStatus === 'approved' && !canReviewTrack(trackKey))) return;
+  if (trackKey === 'vfx' && nextStatus === 'approved') {
+    document.getElementById('makerPickerMenu')?.classList.add('hidden');
+    if (canReviewTrack('vfx') && episode === getActiveEpisode() && getActiveVfxStage(shot) === stageKey) {
+      openTaskDrawer(shotId, stageKey, 'vfx', true);
+    }
+    return;
+  }
+  if (nextStatus === 'rework') openQuickRework(event, [{ shotId, stageKey, trackKey, episode }]);
   document.getElementById('makerPickerMenu')?.classList.add('hidden');
   if (nextStatus === 'rework' || !recordReviewStatus(shot, stageKey, trackKey, nextStatus)) return;
   const saved = pushState();
@@ -2886,25 +2973,23 @@ function reworkTarget(task) {
   return { shot, cell: shot && getCell(shot, task.stageKey, task.trackKey) };
 }
 
-function saveRework(shot, cell, task, { comment, images = [], action, pushLy, withImage }) {
-  if (comment || images.length) {
-    cell.latestComment = comment ? `${currentRole}：${comment}` : '';
-    cell.latestImages = images;
-  }
+function applyRework(shot, cell, task, { comment, images = [], action, pushLy, withImage }) {
+  comment = comment.trim() || defaultReworkComment(task.stageKey);
+  cell.latestComment = comment;
+  cell.latestImages = images;
   if (pushLy) {
     shot.ly.animFixState = 'needs_fix';
-    shot.ly.animFixNote = comment || '动画需修改';
+    shot.ly.animFixNote = comment;
   }
-  recordReviewStatus(shot, task.stageKey, task.trackKey, 'rework', { action, comment: comment || undefined, images, allowSame: true });
+  recordReviewStatus(shot, task.stageKey, task.trackKey, 'rework', { action, comment, images, allowSame: true });
   if (withImage) {
-    const message = comment || '视频审核退回图片返修';
+    const message = comment;
     const image = shot.stages[task.stageKey].image;
     recordStatusChange(image, 'wait_confirm', { action: '视频审核退回待确认', comment: message, images, allowSame: true });
     image.escalatedFromVideo = true;
     image.latestComment = `🚨[视审退回·待确认] ${message}`;
     image.latestImages = images;
   }
-  return pushState();
 }
 
 async function submitDrawerRework(task, cell, note, action, options = {}) {
@@ -2915,7 +3000,8 @@ async function submitDrawerRework(task, cell, note, action, options = {}) {
   const panel = document.getElementById('dwActionPanel');
   for (const control of panel.querySelectorAll('button, input, textarea')) control.disabled = true;
   try {
-    const saved = await saveRework(target.shot, cell, task, { ...options, comment: note.trim(), action });
+    applyRework(target.shot, cell, task, { ...options, comment: note, action });
+    const saved = await pushState();
     if (saved && selectedTask === task) {
       window._draftCommentText = '';
       commentImages = [];
@@ -2937,23 +3023,39 @@ function bindDrawerRework(buttonId, inputId, cell, action) {
   button.onclick = () => submitDrawerRework(task, cell, input.value, action);
 }
 
-function openQuickRework(event, task) {
-  if (!task || quickReworkDraft?.sending) return;
-  const { cell } = reworkTarget(task);
-  if (!cell) return;
+function quickReworkTarget(task) {
+  const { shot, cell } = reworkTarget(task);
+  if (!cell || (task.uid && task.uid !== shot.uid) || !canBatchField(task.trackKey)) return null;
+  const editable = task.trackKey === 'vfx' ? getActiveVfxStage(shot) === task.stageKey
+    : hasReviewStageStarted(shot, task.stageKey) && !isHandedOff(shot, task.stageKey)
+      && (task.trackKey !== 'video' || getActiveVfxStage(shot) === 'done');
+  return editable ? { shot, cell } : null;
+}
+
+function openQuickRework(event, tasks) {
+  if (!tasks.length || quickReworkDraft?.sending) return;
+  const targets = [];
+  for (const task of tasks) {
+    const target = quickReworkTarget(task);
+    if (!target) return;
+    const { shot, cell } = target;
+    targets.push({
+      task: { ...task, uid: shot.uid }, status: cell.status, version: cell.version, historyLength: cell.history?.length || 0
+    });
+  }
   event?.stopPropagation();
   closeQuickRework();
   const trigger = event?.currentTarget;
   const rect = trigger?.getBoundingClientRect();
   quickReworkDraft = {
-    task, actor: currentRole,
-    originalStatus: cell.status, originalVersion: cell.version, originalHistoryLength: cell.history?.length || 0,
+    targets, actorId: currentUserId,
     x: event?.clientX || rect?.left || window.innerWidth / 2,
     y: event?.clientY || rect?.bottom || window.innerHeight / 2,
     trigger, images: []
   };
   quickReworkNote.value = '';
-  document.getElementById('quickReworkTitle').textContent = `${task.shotId} · 返修意见`;
+  const scope = tasks.length === 1 ? tasks[0].shotId : `${tasks.length} 个镜头`;
+  document.getElementById('quickReworkTitle').textContent = `${scope} · 返修意见`;
   quickReworkForm.classList.remove('hidden');
   renderQuickReworkImages();
   quickReworkNote.focus();
@@ -3007,28 +3109,29 @@ quickReworkForm.onsubmit = async event => {
   const draft = quickReworkDraft;
   if (!draft || draft.sending) return;
   const comment = quickReworkNote.value.trim();
-  const { task, actor } = draft;
-  function currentTarget() {
-    const target = reworkTarget(task);
-    const { cell } = target;
-    if (!cell || actor !== currentRole || !isAdmin()) {
-      throw new Error('镜头或审核权限已变更');
-    }
-    if (cell.status !== draft.originalStatus || cell.version !== draft.originalVersion || (cell.history?.length || 0) !== draft.originalHistoryLength) {
-      throw new Error('该审核项已被更新，请取消后重新打开');
-    }
-    return target;
+  function currentTargets() {
+    return draft.targets.map(({ task, status, version, historyLength }) => {
+      const target = quickReworkTarget(task);
+      if (!target || draft.actorId !== currentUserId) throw new Error('镜头或审核权限已变更');
+      const { cell } = target;
+      if (cell.status !== status || cell.version !== version || (cell.history?.length || 0) !== historyLength) {
+        throw new Error('审核项已被更新，请取消后重新打开');
+      }
+      return { ...target, task };
+    });
   }
   setQuickReworkSending(draft, true);
   quickReworkError.textContent = '';
   try {
-    currentTarget();
+    currentTargets();
     for (const item of draft.images) {
       if (!item.url) item.url = await uploadCommentImage(item.file);
     }
-    const { shot, cell } = currentTarget();
     const images = draft.images.map(item => item.url);
-    const saved = await saveRework(shot, cell, task, { comment, images, action: '返修意见' });
+    for (const { shot, cell, task } of currentTargets()) {
+      applyRework(shot, cell, task, { comment, images, action: '返修意见' });
+    }
+    const saved = await pushState();
     if (!saved) throw new Error('返修未保存，请重试');
     setQuickReworkSending(draft, false);
     closeQuickRework();
