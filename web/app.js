@@ -1001,20 +1001,41 @@ function precheckLabel(shot) {
   return ReelStatus.awaitingPrecheck(shot) ? '待检查' : '';
 }
 
-function renderPrecheck(shot, detail = false) {
+function renderPrecheck(shot) {
   const label = precheckLabel(shot);
   if (!label) return '';
-  const history = shot.precheck?.history || [];
-  const entries = detail ? history : history.slice(-1);
+  const entry = shot.precheck?.history?.at(-1);
   const color = shot.precheck?.status === 'rework' ? 'b-red' : shot.precheck ? 'b-green' : 'b-amber';
-  const actions = detail && ReelStatus.canPrecheck(getCurrentUser(), shot)
-    ? '<button class="btn-primary" id="startProduction">开始制作</button> <button class="btn-danger" id="precheckRework">返修 / 拍屏有问题</button>' : '';
-  return `<div class="sub-card status-frame ${color}" ${detail ? '' : `onclick="openLyDrawer(${inlineArg(shot.id)})"`}>
+  return `<div class="sub-card status-frame ${color}" onclick="openLyDrawer(${inlineArg(shot.id)})">
     <span class="badge ${color}">制作前拍屏检查 · ${label}</span>
-    ${entries.map(entry => `<div class="comment-box">
-      ${detail ? `<small>${escapeHtml(entry.time)} · ${escapeHtml(entry.user)} · ${entry.status === 'rework' ? '返修' : '开始制作'}</small><br>` : ''}
-      ${escapeHtml(entry.comment)}${renderThumbStrip(entry.images)}</div>`).join('')}
-    ${actions}</div>`;
+    ${entry ? `<div class="comment-box">${escapeHtml(entry.comment)}${renderThumbStrip(entry.images)}</div>` : ''}</div>`;
+}
+
+function prependPrecheckActions(panel, shot) {
+  const label = precheckLabel(shot);
+  if (!label) return;
+  const user = getCurrentUser();
+  const row = document.createElement('div');
+  row.textContent = '制作前拍屏检查 · ' + label;
+  if (ReelStatus.canPrecheck(user, shot, 'reset')) {
+    const reset = document.createElement('button');
+    reset.id = 'precheckReset';
+    reset.textContent = '重置';
+    reset.onclick = () => writeReview('/api/precheck', { uid: shot.uid, status: 'reset' });
+    row.append(' ', reset);
+  }
+  if (ReelStatus.canPrecheck(user, shot)) {
+    const actions = document.createElement('div');
+    actions.className = 'grid-2';
+    actions.innerHTML = `<button class="btn-danger" id="precheckRework">返修 / 拍屏有问题</button>
+      <button class="btn-success" id="startProduction">${shot.precheck?.status === 'rework' ? '通过（开始制作）' : '开始制作'}</button>`;
+    actions.querySelector('#startProduction').onclick = () => writeReview('/api/precheck', { uid: shot.uid, status: 'started' });
+    actions.querySelector('#precheckRework').onclick = event => openQuickRework(event, [{
+      precheck: true, shotId: shot.id, episode: selectedTask.episode, uid: shot.uid
+    }]);
+    panel.prepend(actions);
+  }
+  panel.prepend(row);
 }
 
 function renderDrawer() {
@@ -1046,15 +1067,6 @@ function renderDrawer() {
     document.getElementById('dwDeferredList').innerHTML = shot.deferredIssues.map(d => `<div style="display:flex;justify-content:space-between;gap:8px;${d.resolved ? 'opacity:0.5;text-decoration:line-through;' : ''}"><span><b>[留待${d.targetStage === 'screening' ? '审片' : '导审'}]</b> ${escapeHtml(d.from)}：${escapeHtml(d.text)}</span>${isAdmin() ? `<button onclick="toggleDeferred(${inlineArg(shot.id)},${Number(d.id)})">${d.resolved ? '已解决' : '标记解决'}</button>` : ''}</div>`).join('');
   } else defBox.classList.add('hidden');
 
-  const checkPanel = document.getElementById('precheckPanel');
-  checkPanel.innerHTML = drawerMode === 'ly' || trackKey === 'image' ? renderPrecheck(shot, true) : '';
-  if (checkPanel.querySelector('#startProduction')) {
-    checkPanel.querySelector('#startProduction').onclick = () => writeReview('/api/precheck', { uid: shot.uid, status: 'started' });
-    checkPanel.querySelector('#precheckRework').onclick = event => openQuickRework(event, [{
-      precheck: true, shotId: shot.id, episode: selectedTask.episode, uid: shot.uid
-    }]);
-  }
-
   // LY 拍屏返修流转决策
   const lyBox = document.getElementById('lyFixFlowBox');
   if (shot.ly.animFixState === 'needs_fix') {
@@ -1071,7 +1083,14 @@ function renderDrawer() {
     document.getElementById('btnToggleCompare').classList.add('hidden');
     lyPane.classList.remove('hidden'); reviewPane.classList.add('hidden');
     document.getElementById('reviewVideo').pause();
-    document.getElementById('dwActionPanel').classList.add('hidden'); document.getElementById('dwHistoryWrap').classList.add('hidden');
+    const panel = document.getElementById('dwActionPanel');
+    panel.replaceChildren();
+    prependPrecheckActions(panel, shot);
+    panel.classList.toggle('hidden', !panel.childElementCount);
+    document.getElementById('dwHistoryWrap').classList.toggle('hidden', !precheckLabel(shot));
+    document.getElementById('dwAssigneeInfo').replaceChildren();
+    setHistoryDefault(shot, 'draft', 'image', false);
+    renderReviewHistory(shot, 'draft', 'image', true);
     document.getElementById('dwStatusBadge').replaceChildren();
     document.getElementById('dwStageLabel').textContent = '拍屏序列帧';
     document.getElementById('dwPathBar').textContent = !hasPerm('manage') ? '' : `${db.config.lyRoot}\\${shot.ly.folder}`;
@@ -1554,14 +1573,20 @@ function renderDrawer() {
     appendResetActions(panel, trackKey, [{ uid: shot.uid, stage: stageKey }], cell.status);
   }
 
-  const history = document.getElementById('dwHistoryDetails');
-  const historyKey = JSON.stringify([shot.uid || shot.id, stageKey, trackKey, handedOff]);
-  if (history.dataset.key !== historyKey) {
-    history.dataset.key = historyKey;
-    history.open = !handedOff;
-  }
+  if (trackKey === 'image' && stageKey === 'draft') prependPrecheckActions(panel, shot);
+  setHistoryDefault(shot, stageKey, trackKey, handedOff);
   renderReviewHistory(shot, stageKey, trackKey);
   drawReviewCanvas();
+}
+
+function setHistoryDefault(shot, stage, track, handedOff) {
+  const history = document.getElementById('dwHistoryDetails');
+  const checking = drawerMode === 'ly' || (track === 'image' && stage === 'draft' && shot.stages.draft.image.status === 'todo');
+  const status = checking ? shot.precheck?.status : null;
+  const key = JSON.stringify([shot.uid || shot.id, drawerMode, stage, track, handedOff, status]);
+  if (history.dataset.key === key) return;
+  history.dataset.key = key;
+  history.open = !handedOff && status !== 'started';
 }
 
 function reviewRecordTime(entry) {
@@ -1583,14 +1608,18 @@ function isReviewOpinion(entry) {
   return Boolean(entry.images?.length || (comment && comment !== '通过' && comment !== '无需返修'));
 }
 
-function renderReviewHistory(shot, stage, track) {
+function renderReviewHistory(shot, stage, track, precheckOnly = false) {
   const list = document.getElementById('dwHistoryList');
   const assignments = (shot.assignmentHistory || []).map(entry => ({ entry, assignment: true }));
   const legacy = track === 'vfx' ? shot.vfx?.director : null;
   if (legacy) {
     for (const entry of legacy.history || []) assignments.push({ source: 'director', entry });
   }
-  const records = assignments.concat(getReviewLineage(shot, stage, track).flatMap(({ stage: source, cell }) => {
+  const checks = track === 'image' && stage === 'draft' ? (shot.precheck?.history || []).map(entry => ({
+    source: stage, precheck: true,
+    entry: { ...entry, action: '制作前拍屏检查 · ' + (entry.status === 'rework' ? '返修' : '开始制作') }
+  })) : [];
+  const records = (precheckOnly ? checks : checks.concat(assignments, getReviewLineage(shot, stage, track).flatMap(({ stage: source, cell }) => {
     let submittedVersion = null;
     return (cell.history || []).flatMap(entry => {
       const submitted = entry.action?.match(/^提交 V(\d+)$/);
@@ -1599,7 +1628,7 @@ function renderReviewHistory(shot, stage, track) {
       if (viewingVersion !== null && source === stage && version !== null && version !== viewingVersion) return [];
       return [{ source, entry }];
     });
-  })).reverse()
+  }))).reverse()
     .sort((a, b) => reviewRecordTime(b.entry) - reviewRecordTime(a.entry));
   const latest = records.find(record => !record.assignment && (record.entry.clearedReview || isReviewOpinion(record.entry)));
   const ordered = latest ? [latest, ...records.filter(record => record !== latest)] : records;
@@ -1614,7 +1643,7 @@ function renderReviewHistory(shot, stage, track) {
     const transition = entry.fromStatus && entry.toStatus;
     const comment = reviewRecordComment(entry);
     const author = getUsers().find(user => user.id === entry.authorId);
-    const editable = isAdmin() && !(track === 'vfx' && source === 'director') && (comment || entry.images?.length) && canEditReview(getCurrentUser(), author);
+    const editable = !record.precheck && isAdmin() && !(track === 'vfx' && source === 'director') && (comment || entry.images?.length) && canEditReview(getCurrentUser(), author);
     const editing = editable && reviewEdit?.id === entry.id && reviewEdit.source === source;
     return `<article class="review-record${record === latest && !entry.clearedReview && !approved ? ' review-record-highlight' : ''}">
       ${editing ? `<form class="review-edit-form"><div class="review-comment-composer">

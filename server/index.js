@@ -809,22 +809,27 @@ function appendReviewStatus(cell, actor, status, action, comment, images = []) {
 function requirePrecheck(req, res, next) {
   const uid = req.path === '/api/comment-image' ? req.query.precheck : req.body?.uid;
   const shot = db.shots.find(item => item.uid === uid);
-  if (!canPrecheck(req.reelUser, shot)) return res.status(403).json({ ok: false, error: '无权执行该镜头的拍屏检查' });
+  const status = req.path === '/api/precheck' ? req.body?.status : undefined;
+  if (!canPrecheck(req.reelUser, shot, status)) return res.status(403).json({ ok: false, error: '无权执行该镜头的拍屏检查' });
   req.checkedShot = shot;
   next();
 }
 
 app.post('/api/precheck', requireUser, requirePrecheck, checkReviewRevision, (req, res) => {
   const { status, comment = '', images = [] } = req.body;
-  if (!['started', 'rework'].includes(status) || typeof comment !== 'string'
+  if (!['started', 'rework', 'reset'].includes(status) || typeof comment !== 'string'
       || !Array.isArray(images) || images.some(url => !commentImageName(url))
-      || (status === 'started' && (comment || images.length))) {
+      || (status !== 'rework' && (comment || images.length))) {
     return res.status(400).json({ ok: false, error: '拍屏检查状态、意见或截图无效' });
   }
   const previous = req.checkedShot;
-  const entry = { status, user: req.reelUser.name, time: nowTimeBJ(), comment: comment.trim(), images };
-  const precheck = { status, history: [...(previous.precheck?.history || []), entry] };
-  const shot = { ...previous, precheck };
+  const shot = { ...previous };
+  if (status === 'reset') {
+    delete shot.precheck;
+  } else {
+    const entry = { status, user: req.reelUser.name, time: nowTimeBJ(), comment: comment.trim(), images };
+    shot.precheck = { status, history: [...(previous.precheck?.history || []), entry] };
+  }
   commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, req.reelUser);
   res.json({ ok: true, state: publicState(req.reelUser) });
 });

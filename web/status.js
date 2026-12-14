@@ -200,14 +200,21 @@
       && getStatusMeta(shot.stages[stage][track].status).queue === 'production';
   }
 
-  function awaitingPrecheck(shot) {
+  function beforeImageDraft(shot) {
     const cell = shot?.stages?.draft?.image;
     return Boolean(cell && getAssignee(shot, 'image') && cell.status === 'todo'
-      && !hasReviewStageStarted(shot, 'screening') && shot.precheck?.status !== 'started');
+      && !hasReviewStageStarted(shot, 'screening'));
   }
 
-  function canPrecheck(user, shot) {
-    return awaitingPrecheck(shot) && user?.status !== 'pending' && Boolean(
+  function awaitingPrecheck(shot) {
+    return beforeImageDraft(shot) && shot.precheck?.status !== 'started';
+  }
+
+  function canPrecheck(user, shot, status) {
+    const eligible = status === 'reset'
+      ? beforeImageDraft(shot) && ['started', 'rework'].includes(shot.precheck?.status)
+      : awaitingPrecheck(shot);
+    return eligible && user?.status !== 'pending' && Boolean(
       user?.perms?.all || user?.perms?.manage || user?.perms?.imgReview ||
       (user?.perms?.imgMake && user.name === getAssignee(shot, 'image')));
   }

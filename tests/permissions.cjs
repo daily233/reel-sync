@@ -32,6 +32,8 @@ const shots = ['image', 'video', 'vfx'].map(id => ({
   vfx: { draft: cell('todo') },
   ly: { folder: id, markedFrames: [], frames: [], totalFrames: 48, animFixState: 'none' }
 }));
+// A resettable shot isolates permission failures from invalid state transitions.
+shots[2].precheck = { status: 'started', history: [] };
 shots[0].stages.draft.image.history.push(
   { action: '审核返修', comment: '旧意见一', images: [] },
   { action: '审核返修', comment: '旧意见二', images: [] }
@@ -150,6 +152,7 @@ async function test(browser) {
     await page.click('#brandHome');
     if (id === 'image' || id === 'video') {
       const uid = 'video'; // video owns the shot but lacks imgMake
+      assert.equal((await post('precheck', { uid: 'vfx', status: 'reset', baseRev: (await state())._rev })).status(), 403);
       for (const status of ['started', 'rework']) {
         assert.equal((await post('precheck', { uid, status, baseRev: (await state())._rev })).status(), 403);
       }
@@ -164,7 +167,12 @@ async function test(browser) {
       const sent = page.waitForResponse(r => r.url().endsWith('/api/precheck'));
       await page.click('#quickReworkSubmit');
       assert.equal((await sent).status(), 200);
-      await page.waitForSelector('#precheckPanel .thumb-img');
+      assert.equal(await page.locator('#precheckPanel').count(), 0);
+      await page.waitForSelector('#dwHistoryList .review-record .thumb-img');
+      assert.match(await page.innerText('#dwHistoryList'), /拍屏穿帮/);
+      assert(await page.locator('#visualGrid').evaluate(grid =>
+        ['dwActionPanel', 'dwHistoryWrap'].every(id =>
+          grid.compareDocumentPosition(document.getElementById(id)) & Node.DOCUMENT_POSITION_FOLLOWING)));
       const checked = (await state()).shots[0];
       assert.equal(checked.assignmentHistory?.length || 0, 0);
       assert.equal(checked.precheck.history[0].images.length, 1);
@@ -188,8 +196,32 @@ async function test(browser) {
       assert.equal(picture.range.tl.nativeCol, 5);
       assert.equal(book.getImage(picture.imageId).buffer.subarray(1, 4).toString(), 'PNG');
       await page.locator('td.review-cell[data-shot="image"]').getByText(/制作前拍屏检查/).click();
-      await page.click('#startProduction');
-      await page.getByText(/制作前拍屏检查 · 已开始制作/).first().waitFor();
+      const checkAction = async selector => {
+        const response = page.waitForResponse(r => r.url().endsWith('/api/precheck'));
+        await page.click(selector);
+        assert.equal((await response).status(), 200);
+        await page.waitForFunction(() => !reviewRequest);
+        return (await state()).shots[0].precheck;
+      };
+      for (const status of ['rework', 'started']) {
+        if (status === 'started') {
+          assert.equal((await checkAction('#dwActionPanel #startProduction')).status, status);
+        }
+        assert.equal(await checkAction('#dwActionPanel #precheckReset'), undefined);
+        assert.match(await page.innerText('#dwActionPanel'), /待检查/);
+        assert.doesNotMatch(await page.innerText('#dwHistoryList'), /拍屏穿帮/);
+        assert.equal(await page.locator('#dwHistoryList .thumb-img').count(), 0);
+      }
+      await page.click('#dwActionPanel #precheckRework');
+      await page.fill('#quickReworkNote', '拍屏穿帮');
+      assert.equal((await checkAction('#quickReworkSubmit')).status, 'rework');
+      const history = page.locator('#dwHistoryDetails');
+      assert.equal(await history.evaluate(el => el.open), true);
+      assert.equal(await page.innerText('#dwActionPanel #startProduction'), '通过（开始制作）');
+      assert.equal((await checkAction('#startProduction')).status, 'started');
+      assert.equal(await history.evaluate(el => el.open), false);
+      await history.locator('summary').click();
+      assert(await history.getByText('拍屏穿帮').isVisible());
       assert.equal((await state()).shots[0].stages.draft.image.status, 'todo');
       await page.keyboard.press('Escape');
     }
@@ -479,6 +511,7 @@ async function test(browser) {
     await open(wrong);
     assert.equal(await page.locator('#fileInput').count(), 0);
     await open(id);
+    if (image) assert.equal(await page.locator('#dwHistoryDetails').evaluate(el => el.open), false);
     assert.equal(await page.locator('#btnApprove').count(), 0);
     assert.equal(await page.isVisible('#btnMarkLyFrame'), false);
     const file = { name: image ? 'test.png' : 'test.mp4', mimeType: image ? 'image/png' : 'video/mp4', buffer: Buffer.from(id) };
@@ -488,6 +521,9 @@ async function test(browser) {
     await page.click('#btnDoSubmit');
     assert.equal((await response).status(), 200);
     checkLimited(await (await response).json());
+    if (id === 'image') {
+      assert.equal((await post('precheck', { uid: id, status: 'reset', baseRev: (await state())._rev })).status(), 403);
+    }
     await page.waitForSelector('#btnDoSubmit', { state: 'detached' });
     assert.equal(await page.isVisible('#btnDeleteCurFile'), false);
     assert.equal(await page.locator('#btnApprove').count(), 0);
