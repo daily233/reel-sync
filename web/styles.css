@@ -302,3 +302,6 @@ html.drawer-open .table-wrap { overflow: hidden; }
 }
 #excelPreview article span:last-child { color: #93c5fd; }
 .excel-hover { position: relative; min-height: 110px; }
+
+.current-maker { font-weight: 700; overflow-wrap: anywhere; }
+.vfx-credit { display: block; margin-top: 3px; font-size: 11px; line-height: 1.4; color: #e4b968; overflow-wrap: anywhere; }

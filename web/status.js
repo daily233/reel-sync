@@ -122,7 +122,7 @@
 
   function getActiveVfxStage(shot) {
     if (!shot?.hasVfx) return 'done';
-    return ['draft', 'director'].find(stage => shot.vfx?.[stage]?.status !== 'approved') || 'done';
+    return shot.vfx?.draft?.status === 'approved' ? 'done' : 'draft';
   }
 
   function hasStoredReviewStage(shot, stage) {

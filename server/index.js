@@ -62,8 +62,7 @@ function createEmptyStages() {
 
 function createEmptyVfx() {
   return {
-    draft: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [] },
-    director: { status: 'locked', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
+    draft: { status: 'todo', version: 0, files: [], history: [], latestComment: '', latestImages: [] }
   };
 }
 
@@ -156,8 +155,15 @@ db.shots.forEach(shot => {
       shot[flag] = true;
     }
   }
-  if (shot.hasVfx && shot.vfx?.draft?.status === 'approved' && shot.vfx?.director?.status === 'locked') {
-    shot.vfx.director.status = 'todo';
+  // Preserve old director records as history. Resume unfinished reviews in the single VFX queue.
+  if (shot.vfx?.draft) {
+    const { draft, director } = shot.vfx;
+    if (draft.status === 'director_review' ||
+        (draft.status === 'approved' && director && director.status !== 'approved'
+          && stages.every(key => shot.stages?.[key]?.video?.status === 'locked'))) {
+      draft.status = 'pending';
+    }
+    if (shot.hasVfx && draft.status === 'approved') shot.vfxAssignee ??= getAssignee(shot, 'vfx');
   }
   if (!db.reviewUploadTracking) {
     for (const [stage, track] of reviewCells) {
@@ -271,7 +277,7 @@ function reconcileReviewUploads(previous, shot, actor, usedUploads) {
   return uploadedApprovals;
 }
 
-function commitState(next, actor) {
+function commitState(next, actor, vfxHandoff = null) {
   const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
   const changes = [];
   const usedUploads = new Set();
@@ -286,10 +292,13 @@ function commitState(next, actor) {
     const assignments = ['image', 'video', 'vfx'].filter(track => (track !== 'vfx' || shot.hasVfx)
       && (getAssignee(previous, track) !== getAssignee(shot, track)
         || (track === 'vfx' && (previous.vfxAssignee == null) !== (shot.vfxAssignee == null))));
+    if (shot === vfxHandoff && !assignments.includes('video')) assignments.push('video');
     const history = [...(previous.assignmentHistory || [])];
     if (actor) {
       for (const track of assignments) {
-        history.push({ track, assignee: getAssignee(shot, track), user: actor.name, time: nowTimeBJ(), recordedAt: Date.now() });
+        if (shot === vfxHandoff && track === 'vfx') continue;
+        const credit = shot === vfxHandoff && track === 'video' ? { vfxMaker: shot.vfxAssignee } : {};
+        history.push({ ...credit, track, assignee: getAssignee(shot, track), user: actor.name, time: nowTimeBJ(), recordedAt: Date.now() });
       }
     }
     if (history.length) shot.assignmentHistory = history;
@@ -578,9 +587,7 @@ app.post('/api/state', requireUser, (req, res) => {
         });
       }
       if (oldShot.hasVfx && getAssignee(oldShot, 'vfx') === actor) {
-        ['draft', 'director'].forEach(sk => {
-          merged.vfx[sk] = mergeCell(oldShot.vfx[sk], ns.vfx?.[sk]);
-        });
+        merged.vfx.draft = mergeCell(oldShot.vfx.draft, ns.vfx?.draft);
       }
       return merged;
     });
@@ -597,12 +604,20 @@ app.post('/api/state', requireUser, (req, res) => {
       if (previous?.[flag] === true) shot[flag] = true;
       else delete shot[flag];
     }
-    if (shot.hasVfx && previous) {
-      if (['draft', 'director'].some(stage => shot.vfx?.[stage]?.status === 'approved'
-        && previous.vfx?.[stage]?.status !== 'approved')) {
+    if (previous?.hasVfx && previous.vfx?.draft?.status === 'approved' && shot.vfxAssignee == null) {
+      shot.vfxAssignee = getAssignee(previous, 'vfx');
+    }
+    const oldDirector = previous?.vfx?.director;
+    if (shot.vfx?.draft?.status === 'director_review' ||
+        (!isDeepStrictEqual(shot.vfx?.director, oldDirector) &&
+          (oldDirector || shot.vfx?.director?.status !== 'locked'))) {
+      return res.status(400).json({ ok: false, error: '特效仅支持初稿审核' });
+    }
+    if (shot.hasVfx) {
+      if (shot.vfx?.draft?.status === 'approved' && previous?.vfx?.draft?.status !== 'approved') {
         return res.status(400).json({ ok: false, error: '请通过特效审核面板确认通过并推送给接手人' });
       }
-      if (getActiveVfxStage(shot) !== 'done' && (shot.vidAssignee || '') !== (previous.vidAssignee || '')) {
+      if (previous && getActiveVfxStage(shot) !== 'done' && (shot.vidAssignee || '') !== (previous.vidAssignee || '')) {
         return res.status(400).json({ ok: false, error: '请先完成特效审核，再分配混制制作人' });
       }
     }
@@ -737,10 +752,10 @@ app.post('/api/reviews/vfx-approve', requireUser, checkReviewRevision, (req, res
   const previous = db.shots.find(shot => shot.uid === uid);
   const active = getActiveVfxStage(previous);
   const current = reviewStages.findLast(({ key }) => hasReviewStageStarted(previous, key))?.key;
-  const recovery = previous?.hasVfx && active === 'done' && stage === 'director'
+  const recovery = previous?.hasVfx && active === 'done' && stage === 'draft'
     && (!getAssignee(previous, 'video') || reviewCell(previous, current, 'video')?.status === 'locked');
   const cell = reviewCell(previous, stage, 'vfx');
-  if (!previous?.hasVfx || !cell || !['draft', 'director'].includes(stage)
+  if (!previous?.hasVfx || !cell || stage !== 'draft'
     || (!recovery && (active !== stage || cell.status === 'locked'))) {
     return res.status(400).json({ ok: false, error: '该特效环节尚未开放或已交接' });
   }
@@ -748,9 +763,9 @@ app.post('/api/reviews/vfx-approve', requireUser, checkReviewRevision, (req, res
     return res.status(400).json({ ok: false, error: '特效意见或附图无效' });
   }
   const vfxMaker = getAssignee(previous, 'vfx');
-  if (stage === 'director' && (!maker || !db.users.some(user => user.name === maker && user.status !== 'pending'
+  if (!maker || !db.users.some(user => user.name === maker && user.status !== 'pending'
     && (user.perms?.all || user.perms?.vidMake || user.id === actor.id || maker === vfxMaker
-      || maker === getAssignee(previous, 'video'))))) {
+      || maker === getAssignee(previous, 'video')))) {
     return res.status(400).json({ ok: false, error: '请选择接手混制的制作人' });
   }
 
@@ -765,19 +780,13 @@ app.post('/api/reviews/vfx-approve', requireUser, checkReviewRevision, (req, res
       shot.ly.animFixNote = comment.trim() || '动画需修改';
     }
   }
-  if (stage === 'draft') {
-    if (shot.vfx.director.status === 'locked') {
-      appendReviewStatus(shot.vfx.director, actor, 'todo', '推进至特效导审');
-    }
-  } else {
-    if (shot.vfxAssignee == null) shot.vfxAssignee = vfxMaker;
-    shot.vidAssignee = maker;
-    const video = reviewCell(shot, current, 'video');
-    if (video && ['locked', 'todo'].includes(video.status)) {
-      appendReviewStatus(video, actor, 'todo', '特效通过·推送混制');
-    }
+  shot.vfxAssignee = vfxMaker;
+  shot.vidAssignee = maker;
+  const video = reviewCell(shot, current, 'video');
+  if (video && ['locked', 'todo'].includes(video.status)) {
+    appendReviewStatus(video, actor, 'todo', '特效通过·推送混制');
   }
-  commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, actor);
+  commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, actor, shot);
   res.json({ ok: true, state: publicState() });
 });
 
@@ -921,7 +930,7 @@ app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) =>
   const shot = next.shots.find(item => item.uid === uid);
   const cell = reviewCell(shot, stage, track);
   const entry = cell?.history?.find(item => item.id === id);
-  if (!entry || (track !== 'vfx' && !hasReviewStageStarted(shot, stage)) || !reviewCells.some(([s, t]) => s === stage && t === track)) {
+  if (!entry || (track === 'vfx' && stage !== 'draft') || (track !== 'vfx' && !hasReviewStageStarted(shot, stage)) || !reviewCells.some(([s, t]) => s === stage && t === track)) {
     return res.status(404).json({ ok: false, error: '审核意见不存在' });
   }
   const author = db.users.find(user => user.id === entry.authorId);
@@ -1118,7 +1127,9 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     if (!shot) return res.status(404).json({ ok: false, error: 'Shot not found' });
     const image = trackKey === 'image';
     const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
-    const validStage = ['draft', 'director'].includes(stageKey) || (stageKey === 'screening' && trackKey !== 'vfx');
+    const validStage = trackKey === 'vfx'
+      ? stageKey === 'draft' && getActiveVfxStage(shot) === 'draft'
+      : stages.includes(stageKey);
     if (!validTrack || !validStage || (trackKey !== 'vfx' && !hasReviewStageStarted(shot, stageKey)) || !safeSegment(ep) || !safeSegment(shot.id)
         || (image && !safeSegment(imageArchiveMaker(shot))) || !uploaded.length || (!image && uploaded.length > 1)) {
       return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
