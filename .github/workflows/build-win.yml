@@ -36,10 +36,11 @@ jobs:
       - name: Build Unified ReelSync (统一单端)
         run: |
           npm run build:win
-          $asar = "dist/win-unpacked/resources/app.asar"
-          if (-not (Test-Path $asar)) { throw "Missing $asar" }
-          $asarList = npx --yes @electron/asar list $asar
-          if (-not ($asarList -match "call-bind-apply-helpers")) { throw "app.asar is missing call-bind-apply-helpers" }
+          $asar = Resolve-Path "dist/win-unpacked/resources/app.asar"
+          $exe = Resolve-Path "dist/win-unpacked/ReelSync.exe"
+          $env:ELECTRON_RUN_AS_NODE = "1"
+          & $exe -e "require(process.argv[1] + '/server/index.js'); require(process.argv[1] + '/node_modules/exceljs/dist/exceljs.min.js'); console.log('ASAR SERVER LOAD OK'); process.exit(0)" $asar.Path
+          if ($LASTEXITCODE -ne 0) { throw "Packed app.asar failed to load server/index.js" }
           New-Item -ItemType Directory -Force -Path release_out
           $installers = @(Get-ChildItem dist -Filter *.exe -File)
           if ($installers.Count -eq 0) { throw 'No Windows installers were built' }
