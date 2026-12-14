@@ -174,7 +174,31 @@
     return name || '—';
   }
 
-  const api = { getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
+  function isLeaderOrAdmin(user) {
+    const p = user?.perms;
+    return Boolean(p?.all || p?.manage || p?.imgReview || p?.vidReview);
+  }
+
+  function canSubmitMedia(user, shot, stage, track) {
+    if (!user || !shot || user.status === 'pending') return false;
+    if (isLeaderOrAdmin(user)) return true;
+    if (!user.name || getAssignee(shot, track) !== user.name) return false;
+    if (track === 'vfx') {
+      return Boolean(user.perms?.vidMake && stage === 'draft' && getActiveVfxStage(shot) === 'draft'
+        && getStatusMeta(shot.vfx?.draft?.status).queue === 'production');
+    }
+    if (track === 'image') {
+      if (!user.perms?.imgMake) return false;
+    } else if (track !== 'video' || !user.perms?.vidMake || getActiveVfxStage(shot) !== 'done') {
+      return false;
+    }
+    const index = reviewStages.findIndex(item => item.key === stage);
+    return index >= 0 && index < reviewStages.length - 1 && hasReviewStageStarted(shot, stage)
+      && !hasReviewStageStarted(shot, reviewStages[index + 1].key)
+      && getStatusMeta(shot.stages[stage][track].status).queue === 'production';
+  }
+
+  const api = { isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

@@ -1,4 +1,4 @@
-const { getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -495,18 +495,13 @@ function canApproveTrack(actor, track) {
   return Boolean(actor?.perms?.all || actor?.perms?.[track === 'image' ? 'imgReview' : 'vidReview']);
 }
 
-function mergeCell(oldCell, newCell) {
-  if (!oldCell) return newCell;
-  if (!newCell) return oldCell;
-  const merged = { ...newCell };
-  if (newCell.status === 'rework' && oldCell.status !== newCell.status) {
-    merged.status = oldCell.status;
-  }
-  return merged;
+function requireLeader(req, res, next) {
+  if (!isLeaderOrAdmin(req.reelUser)) return res.status(403).json({ ok: false, error: '仅管理员或组长可操作' });
+  next();
 }
 
 // 同步状态（服务端权限校验 + 并发安全合并 + 评论防覆盖）
-app.post('/api/state', requireUser, (req, res) => {
+app.post('/api/state', requireUser, requireLeader, (req, res) => {
   const { nextState, notify, baseRev } = req.body || {};
   if (!validState(nextState)) return res.status(400).json({ ok: false, error: '状态数据无效' });
   if (!Number.isSafeInteger(baseRev) || baseRev < 0) {
@@ -521,10 +516,6 @@ app.post('/api/state', requireUser, (req, res) => {
   const actor = actorUser.name;
   const isAll = Boolean(actorUser?.perms?.all);
   const canManage = Boolean(isAll || actorUser?.perms?.manage);
-  const canImgRev = Boolean(isAll || actorUser?.perms?.imgReview);
-  const canVidRev = Boolean(isAll || actorUser?.perms?.vidReview);
-  const isLeaderOrAdmin = canManage || canImgRev || canVidRev;
-
   const defEp = db.config?.episode || 'EP401';
   const currentCommentRoot = db.config.commentImageRoot || '';
   const requestedCommentRoot = canManage && Object.hasOwn(nextState.config, 'commentImageRoot')
@@ -562,35 +553,6 @@ app.post('/api/state', requireUser, (req, res) => {
     if (new Set(nextState.users.map(user => user.phone)).size !== nextState.users.length) {
       return res.status(400).json({ ok: false, error: '手机号已存在' });
     }
-  }
-
-  // 1. 权限保护：非管理员/组长禁止篡改配置、周期、人员权限及删增镜头
-  if (actorUser && !isLeaderOrAdmin) {
-    nextState.config = db.config;
-    nextState.deadlines = db.deadlines;
-    nextState.users = db.users;
-    nextState.reviewers = db.reviewers;
-    const newMap = new Map((nextState.shots || []).map(s => [shotKey(s), s]));
-    nextState.shots = (db.shots || []).map(oldShot => {
-      const ns = newMap.get(shotKey(oldShot));
-      if (!ns) return oldShot;
-      const merged = structuredClone(oldShot);
-      // 普通组员仅允许更新分配给自己的轨道
-      if (getAssignee(oldShot, 'image') === actor) {
-        ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].image = mergeCell(oldShot.stages[sk].image, ns.stages?.[sk]?.image);
-        });
-      }
-      if (getAssignee(oldShot, 'video') === actor) {
-        ['draft', 'screening', 'director'].forEach(sk => {
-          merged.stages[sk].video = mergeCell(oldShot.stages[sk].video, ns.stages?.[sk]?.video);
-        });
-      }
-      if (oldShot.hasVfx && getAssignee(oldShot, 'vfx') === actor) {
-        merged.vfx.draft = mergeCell(oldShot.vfx.draft, ns.vfx?.draft);
-      }
-      return merged;
-    });
   }
 
   const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
@@ -659,9 +621,6 @@ app.post('/api/state', requireUser, (req, res) => {
           if (!isDeepStrictEqual(content, oldContent)) {
             return res.status(403).json({ ok: false, error: '请通过意见编辑接口修改审核记录' });
           }
-          if (resolvedInVersion !== oldResolution && !isLeaderOrAdmin) {
-            return res.status(403).json({ ok: false, error: '无权复核意见' });
-          }
         } else {
           if (!/^[0-9a-f]{32}$/.test(entry.id || '') || history.slice(0, index).some(item => item.id === entry.id)) {
             entry.id = randomUUID();
@@ -713,7 +672,7 @@ function checkReviewRevision(req, res, next) {
   next();
 }
 
-app.post('/api/episodes/archive', requireUser, checkReviewRevision, (req, res) => {
+app.post('/api/episodes/archive', requireUser, requireLeader, checkReviewRevision, (req, res) => {
   const { perms } = req.reelUser;
   if (!(perms?.all || perms?.manage || perms?.imgReview || perms?.vidReview)) {
     return res.status(403).json({ ok: false, error: '无权管理集数归档' });
@@ -741,9 +700,10 @@ function appendReviewStatus(cell, actor, status, action, comment, images = []) {
   entry.comment = comment || historyStatusText(entry);
   (cell.history ??= []).push(entry);
   cell.status = status;
+  return entry;
 }
 
-app.post('/api/reviews/vfx-approve', requireUser, checkReviewRevision, (req, res) => {
+app.post('/api/reviews/vfx-approve', requireUser, requireLeader, checkReviewRevision, (req, res) => {
   const actor = req.reelUser;
   if (!canApproveTrack(actor, 'vfx')) {
     return res.status(403).json({ ok: false, error: '无权审核特效' });
@@ -846,8 +806,8 @@ function batchReviewStatus(req, res, track) {
   if (changed) commitState(next, actor);
   res.json({ ok: true, changed, state: publicState() });
 }
-app.post('/api/reviews/video-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
-app.post('/api/reviews/image-status', requireUser, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
+app.post('/api/reviews/video-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
+app.post('/api/reviews/image-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
 
 function advanceEpisodeStage(req, res, from) {
   const actor = req.reelUser;
@@ -921,10 +881,10 @@ function advanceEpisodeStage(req, res, from) {
   res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, waitingForVfx, feedback, state: publicState() });
 }
 
-app.post('/api/reviews/advance-stage', requireUser, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, req.body.from));
-app.post('/api/reviews/start-screening', requireUser, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, 'draft'));
+app.post('/api/reviews/advance-stage', requireUser, requireLeader, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, req.body.from));
+app.post('/api/reviews/start-screening', requireUser, requireLeader, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, 'draft'));
 
-app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) => {
+app.post('/api/reviews/comment', requireUser, requireLeader, checkReviewRevision, (req, res) => {
   const { uid, stage, track, id, comment, images = undefined } = req.body;
   const next = structuredClone(db);
   const shot = next.shots.find(item => item.uid === uid);
@@ -968,7 +928,7 @@ app.post('/api/reviews/comment', requireUser, checkReviewRevision, (req, res) =>
 });
 
 // 扫描视频总目录下的所有集数（及不分大小写检测 MP4 / FIX）
-app.post('/api/paths/scan-episodes', (req, res) => {
+app.post('/api/paths/scan-episodes', requireUser, requireLeader, (req, res) => {
   const videoRoot = cleanWinPath(req.body?.videoRoot || db.config.videoRoot);
   const config = { ...db.config, videoRoot };
   if (!videoRoot || !fs.existsSync(videoRoot)) {
@@ -990,7 +950,7 @@ app.post('/api/paths/scan-episodes', (req, res) => {
 });
 
 // 一键同步当前集数的 LY 拍屏序列帧文件夹
-app.post('/api/ly/sync', (req, res) => {
+app.post('/api/ly/sync', requireUser, requireLeader, (req, res) => {
   const lyRoot = cleanWinPath(req.body?.lyRoot || db.config.lyRoot);
   const ep = String(req.body?.episode || db.config.episode || '').trim();
   if (!safeSegment(ep)) return res.status(400).json({ ok: false, error: '集数目录名无效' });
@@ -1106,6 +1066,24 @@ function replaceFiles(replacements, stamp) {
   }
 }
 
+// Build the entire submission from the stored task and the files just archived.
+function submitMemberMedia(shot, stage, track, user, version, files, archivedFiles, baseline, note) {
+  const updated = structuredClone(shot);
+  const cell = reviewCell(updated, stage, track);
+  const comment = (typeof note === 'string' && note.trim()) || `已归档 ${files.map(file => file.name).join(', ')}`;
+  cell.version = version;
+  cell.files = files;
+  cell.versions ??= [];
+  if (baseline) cell.versions.push(baseline);
+  cell.versions.push({ version, label: `V${version}`, time: nowTimeBJ(), user: user.name, files: archivedFiles });
+  if (track === 'image') cell.escalatedFromVideo = false;
+  cell.latestComment = comment;
+  cell.latestImages = [];
+  const status = cell.status === 'upscale_1080' ? 'pending_1080' : 'pending';
+  appendReviewStatus(cell, user, status, `提交 V${version}`, comment).version = version;
+  commitState({ ...db, shots: db.shots.map(item => item === shot ? updated : item) }, user);
+}
+
 app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) => {
   const uploaded = req.files || [];
   const partFiles = [];
@@ -1125,6 +1103,15 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     const ep = String(episode || defEp).trim();
     const shot = db.shots.find(s => s.id === shotId && (s.episode || defEp) === ep);
     if (!shot) return res.status(404).json({ ok: false, error: 'Shot not found' });
+    const user = sessionUser(sessionToken(req));
+    if (!user) return res.status(401).json({ ok: false, error: '请重新登录' });
+    if (!canSubmitMedia(user, shot, stageKey, trackKey)) {
+      return res.status(403).json({ ok: false, error: '无权提交该制作任务' });
+    }
+    const member = !isLeaderOrAdmin(user);
+    if (member && Object.keys(req.body).some(key => !['shotId', 'stageKey', 'trackKey', 'episode', 'nextVersion', 'note'].includes(key))) {
+      return res.status(403).json({ ok: false, error: '上传不能修改其他字段' });
+    }
     const image = trackKey === 'image';
     const validTrack = ['image', 'video', 'vfx'].includes(trackKey);
     const validStage = trackKey === 'vfx'
@@ -1134,13 +1121,8 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
         || (image && !safeSegment(imageArchiveMaker(shot))) || !uploaded.length || (!image && uploaded.length > 1)) {
       return res.status(400).json({ ok: false, error: '镜头、阶段或上传文件数量无效' });
     }
-    const user = sessionUser(sessionToken(req));
-    if (!user) return res.status(401).json({ ok: false, error: '请重新登录' });
     if (trackKey === 'video' && getActiveVfxStage(shot) !== 'done') {
       return res.status(400).json({ ok: false, error: '请先完成特效审核，再提交混制' });
-    }
-    if (!(user.perms?.all || user.perms?.manage || getAssignee(shot, trackKey) === user.name)) {
-      return res.status(403).json({ ok: false, error: '制作人员已变更或无权上传' });
     }
     const extPattern = image ? IMAGE_EXT : VIDEO_EXT;
     if (uploaded.some(file => path.extname(file.originalname) && !extPattern.test(file.originalname))) {
@@ -1152,6 +1134,9 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     const verNum = Number(nextVersion ?? 1);
     if (!Number.isSafeInteger(verNum) || verNum < 1) {
       return res.status(400).json({ ok: false, error: '上传版本号无效' });
+    }
+    if (member && verNum !== (reviewCell(shot, stageKey, trackKey).version || 0) + 1) {
+      return res.status(409).json({ ok: false, error: '上传版本已变更，请刷新后重试' });
     }
     let baselineRecord = null;
     let historyFiles = [];
@@ -1208,7 +1193,11 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
     recentReviewUploads.set(reviewUploadKey(shot, stageKey, trackKey, user), {
       version: verNum, files: savedFiles, expiresAt: now + 30 * 60 * 1000
     });
-    res.json({ ok: true, targetDir, files: savedFiles, historyFiles: historyFiles.length ? historyFiles : savedFiles, baselineRecord });
+    const archivedFiles = historyFiles.length ? historyFiles : savedFiles;
+    if (member) {
+      submitMemberMedia(shot, stageKey, trackKey, user, verNum, savedFiles, archivedFiles, baselineRecord, req.body.note);
+    }
+    res.json({ ok: true, submitted: member, rev: db._rev, targetDir, files: savedFiles, historyFiles: archivedFiles, baselineRecord });
   } catch (err) {
     res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });
   } finally {
@@ -1311,7 +1300,7 @@ function startCommentImageCleanup() {
 
 // 上传审核评论参考图
 const uploadComment = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4 } });
-app.post('/api/comment-image', requireUser, uploadComment.single('file'), (req, res) => {
+app.post('/api/comment-image', requireUser, requireLeader, uploadComment.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ ok: false, error: '请选择参考图' });
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   if (!IMAGE_EXT.test(ext)) return res.status(400).json({ ok: false, error: '不支持的参考图类型' });
