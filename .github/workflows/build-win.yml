@@ -36,11 +36,20 @@ jobs:
       - name: Build Unified ReelSync (统一单端)
         run: |
           npm run build:win
-          $asar = Resolve-Path "dist/win-unpacked/resources/app.asar"
-          $exe = Resolve-Path "dist/win-unpacked/ReelSync.exe"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "reelsync-smoke"
+          Remove-Item $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item "dist/win-unpacked" $smokeDir -Recurse
+          $asar = Join-Path $smokeDir "resources/app.asar"
+          $exe = Join-Path $smokeDir "ReelSync.exe"
           $env:ELECTRON_RUN_AS_NODE = "1"
-          & $exe -e "require(process.argv[1] + '/server/index.js'); require(process.argv[1] + '/node_modules/exceljs/dist/exceljs.min.js'); console.log('ASAR SERVER LOAD OK'); process.exit(0)" $asar.Path
-          if ($LASTEXITCODE -ne 0) { throw "Packed app.asar failed to load server/index.js" }
+          Push-Location $smokeDir
+          try {
+            & $exe -e "require(process.argv[1] + '/server/index.js'); require(process.argv[1] + '/node_modules/exceljs/dist/exceljs.min.js'); console.log('ISOLATED ASAR SERVER LOAD OK'); process.exit(0)" $asar
+            if ($LASTEXITCODE -ne 0) { throw "Isolated app.asar failed to load server/index.js" }
+          } finally {
+            Pop-Location
+            Remove-Item $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
           New-Item -ItemType Directory -Force -Path release_out
           $installers = @(Get-ChildItem dist -Filter *.exe -File)
           if ($installers.Count -eq 0) { throw 'No Windows installers were built' }

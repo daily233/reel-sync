@@ -1,6 +1,6 @@
 {
   "name": "reel-sync",
-  "version": "1.5.34",
+  "version": "1.5.35",
   "description": "ReelSync (镜联) - Windows 局域网多人联动镜头审核、LY拍屏同步与桌面置顶待办工具",
   "main": "desktop/main.js",
   "scripts": {
@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^26.0.12"
   },
   "build": {
     "appId": "com.daily233.reelsync",
@@ -31,8 +31,7 @@
       "server/**/*",
       "web/**/*",
       "assets/**/*",
-      "package.json",
-      "node_modules/call-bind-apply-helpers/**/*"
+      "package.json"
     ],
     "win": {
       "icon": "assets/icon.ico",
