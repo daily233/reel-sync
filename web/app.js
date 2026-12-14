@@ -2,7 +2,7 @@
 const IS_TODO_ONLY = new URLSearchParams(location.search).get('mode') === 'todo';
 const IS_OFFLINE = location.protocol === 'file:' || new URLSearchParams(location.search).get('offline') === '1';
 
-const { canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, defaultReworkComment, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, getActiveVfxStage, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
+const { canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, reviewRecordComment, isReviewOpinion, historyActionLabel, defaultReworkComment, videoReviewStatuses, canEditReview, newReviewId, hasReviewStageStarted, getActiveVfxStage, reviewStages: STAGES, isReviewStageApproved: isStageDone } = ReelStatus;
 
 let db = null;
 let currentRole = '';
@@ -162,9 +162,13 @@ function acceptState(state) {
   normalizeShotStatuses(state.shots);
   db = state;
   const shots = new Map(db.shots.map(shot => [shot.uid, shot]));
-  for (const toast of document.querySelectorAll('#toastContainer [data-shot-uid]')) {
-    const shot = shots.get(toast.dataset.shotUid);
-    if (!shot || getAssignee(shot, toast.dataset.track) !== toast.dataset.maker) toast.remove();
+  if (notifyToast) {
+    notifyToast.tasks = notifyToast.tasks.filter(task => {
+      const shot = shots.get(task.shotUid);
+      return !task.shotUid || (shot && getAssignee(shot, task.track) === task.maker);
+    });
+    if (notifyToast.tasks.length) renderNotifyToast();
+    else clearNotifyToast();
   }
   document.getElementById('colFilterPopover')?.classList.add('hidden');
   renderAll();
@@ -234,7 +238,7 @@ function connectWS() {
       const task = msg.payload;
       const shot = task.shotUid && (deferredState || db)?.shots.find(item => item.uid === task.shotUid);
       if (task.shotUid && (!shot || getAssignee(shot, task.track) !== task.maker)) return;
-      showToast(task.title, task.body, task);
+      showNotifyToast(task);
       if (!IS_TODO_ONLY && shot && currentUserId && task.recipientId === currentUserId && getCurrentUser()) {
         window.reelDesktop?.notifyShot?.({ ...task, shotId: shot.id });
       }
@@ -261,24 +265,53 @@ window.addEventListener('pageshow', event => {
   else connectWS();
 });
 
-function showToast(title, body, task) {
+let notifyToast = null;
+
+function clearNotifyToast() {
+  if (!notifyToast) return;
+  clearTimeout(notifyToast.timer);
+  notifyToast.el.remove();
+  notifyToast = null;
+}
+
+function showNotifyToast(task) {
+  if (!notifyToast) notifyToast = { el: createToast(), tasks: [] };
+  notifyToast.tasks.push(task);
+  renderNotifyToast();
+  clearTimeout(notifyToast.timer);
+  notifyToast.timer = setTimeout(clearNotifyToast, 4200);
+}
+
+function renderNotifyToast() {
+  const { el, tasks } = notifyToast;
+  const single = tasks.length === 1;
+  const title = single ? tasks[0].title : `收到 ${tasks.length} 条新消息`;
+  const body = single ? tasks[0].body : tasks.slice(0, 2)
+    .map(task => String(task.body || task.title || '').slice(0, 50)).join(' · ');
+  setToastContent(el, title, body, tasks.some(task => task.kind === 'image-revision'));
+}
+
+function showToast(title, body) {
+  const el = createToast();
+  setToastContent(el, title, body);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function createToast() {
   const c = document.getElementById('toastContainer');
   const el = document.createElement('div');
-  const imageRevision = task?.kind === 'image-revision';
-  el.className = imageRevision ? 'toast image-revision-toast' : 'toast';
-  if (task?.shotUid) {
-    el.dataset.shotUid = task.shotUid;
-    el.dataset.track = task.track;
-    el.dataset.maker = task.maker;
-  }
   const heading = document.createElement('strong');
-  heading.textContent = `${imageRevision ? '⚠' : '🔔'} ${title}`;
   const message = document.createElement('div');
-  message.textContent = body;
   message.style.cssText = 'color:var(--muted);margin-top:3px;';
   el.append(heading, message);
   c.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  return el;
+}
+
+function setToastContent(el, title, body, imageRevision = false) {
+  el.className = imageRevision ? 'toast image-revision-toast' : 'toast';
+  el.firstElementChild.textContent = `${imageRevision ? '⚠' : '🔔'} ${title}`;
+  el.lastElementChild.textContent = body;
 }
 
 // ==================== 3. 权限与状态辅助 ====================
@@ -644,7 +677,7 @@ function renderMasterTable() {
     };
 
     const collapsedVfx = vfxDone
-      ? `<details class="status-frame ${getStatusMeta('approved').cls}" style="margin-bottom:6px;border-radius:6px;font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;">✨ 特效意见（${getStatusMeta('approved').label} · 点击展开/折叠）</summary><div onclick="openTaskDrawer(${inlineArg(shot.id)},'draft','vfx')" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${escapeHtml(latestReviewComment(shot.vfx.draft) || `特效${getStatusMeta('approved').label}`)}${renderThumbStrip(shot.vfx.draft.latestImages)}</div></details>` : '';
+      ? approvedDetails('✨ 特效意见', `openTaskDrawer(${inlineArg(shot.id)},'draft','vfx')`, escapeHtml(latestReviewComment(shot.vfx.draft) || `特效${getStatusMeta('approved').label}`) + renderThumbStrip(shot.vfx.draft.latestImages)) : '';
 
     const vidReviewCell = vfxInProg
       ? renderSub('vfx', vfxAk, `<span style="color:#fbbf24;font-weight:600;">特效·初稿</span>`)
@@ -1001,9 +1034,18 @@ function precheckLabel(shot) {
   return ReelStatus.awaitingPrecheck(shot) ? '待检查' : '';
 }
 
+function approvedDetails(title, onclick, body) {
+  return `<details class="status-frame ${getStatusMeta('approved').cls}" style="margin-bottom:6px;border-radius:6px;font-size:11px;"><summary style="padding:4px 8px;cursor:pointer;color:#fbbf24;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${title}（${getStatusMeta('approved').label} · 点击展开/折叠）</summary><div onclick="${onclick}" style="padding:6px 8px;border-top:1px solid rgba(245,158,11,0.2);cursor:pointer;">${body}</div></details>`;
+}
+
 function renderPrecheck(shot) {
   const label = precheckLabel(shot);
   if (!label) return '';
+  if (shot.precheck?.status === 'started') {
+    const opinions = shot.precheck.history?.filter(item => item.comment || item.images?.length) || [];
+    return approvedDetails('拍屏检查意见', `openLyDrawer(${inlineArg(shot.id)})`,
+      opinions.map(item => escapeHtml(item.comment) + renderThumbStrip(item.images)).join('<br>') || label);
+  }
   const entry = shot.precheck?.history?.at(-1);
   const color = shot.precheck?.status === 'rework' ? 'b-red' : shot.precheck ? 'b-green' : 'b-amber';
   return `<div class="sub-card status-frame ${color}" onclick="openLyDrawer(${inlineArg(shot.id)})">
@@ -1020,9 +1062,11 @@ function prependPrecheckActions(panel, shot) {
   if (ReelStatus.canPrecheck(user, shot, 'reset')) {
     const reset = document.createElement('button');
     reset.id = 'precheckReset';
-    reset.textContent = '重置';
+    reset.textContent = '撤回/重置拍屏检查';
+    reset.className = 'btn-warn';
     reset.onclick = () => writeReview('/api/precheck', { uid: shot.uid, status: 'reset' });
-    row.append(' ', reset);
+    row.append(reset);
+    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px';
   }
   if (ReelStatus.canPrecheck(user, shot)) {
     const actions = document.createElement('div');
@@ -1586,6 +1630,8 @@ function setHistoryDefault(shot, stage, track, handedOff) {
   const key = JSON.stringify([shot.uid || shot.id, drawerMode, stage, track, handedOff, status]);
   if (history.dataset.key === key) return;
   history.dataset.key = key;
+  history.querySelector('summary').textContent = checking && status === 'started'
+    ? '拍屏检查意见与流转记录' : '意见与流转记录';
   history.open = !handedOff && status !== 'started';
 }
 
@@ -1597,20 +1643,9 @@ function reviewRecordTime(entry) {
   return Date.parse(local ? time.replace(' ', 'T') + '+08:00' : time) || 0;
 }
 
-function reviewRecordComment(entry) {
-  return entry.comment === historyStatusText(entry) ? '' : (entry.comment || '');
-}
-
-function isReviewOpinion(entry) {
-  const action = entry.action || '';
-  if (/^(提交|联动)/.test(action)) return false;
-  const comment = reviewRecordComment(entry).trim();
-  return Boolean(entry.images?.length || (comment && comment !== '通过' && comment !== '无需返修'));
-}
-
 function renderReviewHistory(shot, stage, track, precheckOnly = false) {
   const list = document.getElementById('dwHistoryList');
-  const assignments = (shot.assignmentHistory || []).map(entry => ({ entry, assignment: true }));
+  const assignments = (shot.assignmentHistory || []).filter(entry => !entry.track || entry.track === track).map(entry => ({ entry, assignment: true }));
   const legacy = track === 'vfx' ? shot.vfx?.director : null;
   if (legacy) {
     for (const entry of legacy.history || []) assignments.push({ source: 'director', entry });
@@ -2296,6 +2331,7 @@ document.getElementById('btnConfirmRegister').onclick = async () => {
   msgEl.classList.remove('hidden');
 };
 document.getElementById('btnLogout').onclick = () => {
+  clearNotifyToast();
   sessionGeneration++;
   logoutRequest ??= Promise.resolve(automaticLogin)
     .then(() => fetch('/api/logout', { method: 'POST', signal: AbortSignal.timeout(5000) }))
@@ -2348,6 +2384,7 @@ document.getElementById('btnManualAddShot')?.addEventListener('click', manualAdd
 document.getElementById('manualShotId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') manualAddShot(); });
 const advanceStageButton = document.getElementById('btnOpenAdvanceStage');
 const advanceStageDialog = document.getElementById('advanceStageDialog');
+const screeningScope = document.getElementById('screeningScope');
 const onlyApprovedStage = document.getElementById('onlyApprovedStage');
 
 function currentEpisodeStage() {
@@ -2375,7 +2412,10 @@ advanceStageButton.onclick = () => {
   document.getElementById('advanceStageTitle').textContent = `一键${target.label}`;
   const sourceLabel = STAGES.find(({ key }) => key === from).label;
   document.getElementById('advanceStageScope').textContent = `${episode} 将把符合条件的镜头从${sourceLabel}推进至${target.label}，并保留原环节的审核记录。`;
-  document.getElementById('onlyApprovedStageOption').classList.toggle('hidden', target.key === 'done' || !canReviewTrack('video'));
+  const screening = target.key === 'screening' && canReviewTrack('video');
+  document.getElementById('screeningScopeOption').classList.toggle('hidden', !screening);
+  screeningScope.value = 'feedback';
+  document.getElementById('onlyApprovedStageOption').classList.toggle('hidden', screening || target.key === 'done' || !canReviewTrack('video'));
   onlyApprovedStage.checked = true;
   advanceStageDialog.showModal();
 };
@@ -2387,8 +2427,11 @@ document.getElementById('advanceStageForm').onsubmit = async event => {
   const { episode, from } = advanceStageDialog.dataset;
   button.disabled = true;
   try {
+    const screening = from === 'draft' && canReviewTrack('video');
+    const onlyApproved = screening ? screeningScope.value !== 'all'
+      : nextEpisodeStage(from).key === 'done' || !canReviewTrack('video') || onlyApprovedStage.checked;
     const result = await writeReview('/api/reviews/advance-stage', {
-      episode, from, onlyApproved: nextEpisodeStage(from).key === 'done' || !canReviewTrack('video') || onlyApprovedStage.checked
+      episode, from, onlyApproved, includeFeedback: screening && screeningScope.value === 'feedback'
     });
     if (!result) return;
     advanceStageDialog.close();
@@ -2700,7 +2743,24 @@ reviewVersionSelect.addEventListener('change', () => {
 compareVersionButton.addEventListener('click', () => { verCompareMode = !verCompareMode; renderDrawer(); });
 
 document.addEventListener('keydown', (e) => {
-  if (!selectedTask || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+  const focus = document.activeElement;
+  if (!selectedTask || focus?.matches('input, textarea, select') || focus?.isContentEditable) return;
+  if (e.code === 'Space' || e.key === ' ') {
+    if (!lyFullscreen.open && (quickReworkDraft || document.querySelector('dialog[open]'))) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const old = document.getElementById('cmpVidOld');
+    const video = document.getElementById('reviewVideo');
+    if (lyFullscreen.open || drawerMode === 'ly' || compareMode) {
+      document.getElementById('btnLyPlay').click();
+    } else if (verCompareMode && old) {
+      syncCmpVideos(old.paused && document.getElementById('cmpVidNew').paused ? 'play' : 'pause');
+    } else if (video.getClientRects().length) {
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    }
+    return;
+  }
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); stepShot(-1); }
   else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); stepShot(1); }
   else if (!e.altKey && !e.ctrlKey && e.key === 'ArrowLeft') { e.preventDefault(); stepImage(-1); }
@@ -2712,7 +2772,7 @@ window.syncCmpVideos = (action) => {
   if (!vOld || !vNew) return;
   if (action === 'play') {
     vNew.currentTime = Math.max(0, vOld.currentTime + vidSyncOffset);
-    vOld.play(); vNew.play();
+    vOld.play().catch(() => {}); vNew.play().catch(() => {});
   } else {
     vOld.pause(); vNew.pause();
   }
@@ -3104,14 +3164,14 @@ function addVfxApproval(menu, shots) {
 function appendResetActions(container, track, targets, currentStatus) {
   if (!canBatchField(track)) return;
   const menu = container === batchMenu;
-  for (const clearReview of [false, true]) {
+  for (const clearReview of (menu ? [false, true] : [true])) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = clearReview ? '清空（重置状态）' : '切回待制作';
     button.title = clearReview ? '切回待制作并清空该栏位全部审核意见、附图和历史记录，保留制作人和上传文件' : '保留当前审核意见和附图';
     button.disabled = !clearReview && currentStatus === 'todo';
     if (menu) button.dataset.batchStatus = clearReview ? 'clear' : 'todo';
-    else button.id = clearReview ? 'btnClearReview' : 'btnResetReview';
+    else button.id = 'btnClearReview';
     button.onclick = async () => {
       if (menu) batchMenu.classList.add('hidden');
       const saved = await writeReview(`/api/reviews/${track}-status`, { targets, status: 'todo', clearReview });

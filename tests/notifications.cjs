@@ -20,40 +20,91 @@ test('only authenticated recipients get assigned work and directed reviews', () 
   assert.equal(isPersonal({ title: '全局广播' }, user), false);
 });
 
-test('one blink timer, reset on focus, notification click and account change', () => {
+function nativeFixture() {
   const notices = [], images = [], opened = [];
   class Notice extends EventEmitter {
+    constructor(options) { super(); this.options = options; }
     static isSupported() { return true; }
     show() { notices.push(this); }
     close() { this.emit('close'); }
   }
-  let tick = null;
+  let tick = null, flush = null, preview;
   const clock = {
+    setTimeout(fn, ms) { assert.equal(ms, 1000); assert.equal(flush, null); flush = fn; return 1; },
+    clearTimeout(id) { assert.equal(id, 1); flush = null; },
     setInterval(fn) { assert.equal(tick, null); tick = fn; return 0; },
     clearInterval(id) { assert.equal(id, 0); tick = null; }
   };
   const alerts = createAlerts({ setImage: image => images.push(image) }, 'icon', 'blank',
-    Notice, target => opened.push(target), clock);
+    Notice, target => opened.push(target), clock, { show(list) { preview = list; } });
   alerts.setUser(user);
+  return { alerts, notices, images, opened, get tick() { return tick; }, get preview() { return preview; },
+    flush() { const fn = flush; flush = null; fn?.(); } };
+}
+
+test('five personal pushes show one summary while the tray keeps all five and blinks', () => {
+  const f = nativeFixture();
+  const { alerts, notices } = f;
+  const ids = ['SC01', 'SC02', 'SC03', 'SC04', 'SC05'];
+  for (const shotId of ids) alerts.notify({ ...task, shotUid: shotId, shotId, title: '待审核' });
+  alerts.hover('tray', true);
+  assert.deepEqual(f.preview.map(entry => entry.task.shotId), ids.slice().reverse());
+  assert.equal(notices.length, 0);
+  f.flush();
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].options.title, '收到 5 条新消息');
+  assert.equal(notices[0].options.body, 'SC01 · 待审核\nSC02 · 待审核');
+  f.tick(); f.tick();
+  assert.deepEqual(f.images, ['blank', 'icon']);
+  assert.equal(alerts.entries().length, 5);
+  notices[0].emit('click');
+  assert.deepEqual(f.opened, [{ recipientId: user.id, openTodo: true }]);
+  assert.equal(f.tick, null);
+});
+
+test('cooldown replaces a single notice and logout cancels queued work', () => {
+  const f = nativeFixture();
+  const { alerts, notices } = f;
+  alerts.notify({ ...task, title: '待审核', body: 'SC01' });
+  f.flush();
+  assert.deepEqual(notices[0].options, { title: '待审核', body: 'SC01', icon: 'icon' });
+  let closed = false;
+  notices[0].on('close', () => { closed = true; });
+  alerts.notify({ ...task, shotUid: 'shot2' });
+  assert.equal(closed, true);
+  f.flush();
+  assert.equal(notices[1].options.title, '收到 2 条新消息');
+  alerts.notify({ ...task, shotUid: 'shot3' });
+  alerts.setUser(null);
+  alerts.setUser(user);
+  f.flush();
+  assert.equal(notices.length, 2);
+});
+
+test('one blink timer, reset on focus, notification click and account change', () => {
+  const f = nativeFixture();
+  const { alerts, notices, images, opened } = f;
   alerts.notify({ ...task, recipientId: 'bob' });
-  assert.equal(tick, null);
+  assert.equal(f.tick, null);
   assert.equal(notices.length, 0);
   alerts.notify(task);
   alerts.notify(task);
-  tick(); tick(); tick();
+  f.tick(); f.tick(); f.tick();
   alerts.stop();
   alerts.stop();
   assert.deepEqual(images, ['blank', 'icon', 'blank', 'icon']);
-  assert.equal(tick, null);
+  assert.equal(f.tick, null);
   alerts.notify(task);
-  notices[2].emit('click');
+  f.flush();
+  notices[0].emit('click');
   assert.deepEqual(opened, [task]);
-  assert.equal(tick, null);
+  assert.equal(f.tick, null);
   alerts.notify(task);
+  f.flush();
   alerts.setUser(null);
-  assert.equal(tick, null);
+  assert.equal(f.tick, null);
   alerts.setUser(user);
-  notices[3].emit('click');
+  notices[1].emit('click');
   assert.equal(opened.length, 1);
 });
 

@@ -1,4 +1,4 @@
-const { canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, isReviewOpinion, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -316,7 +316,7 @@ function reconcileReviewUploads(previous, shot, actor, usedUploads) {
   return uploadedApprovals;
 }
 
-function commitState(next, actor, vfxHandoff = null) {
+function commitState(next, actor, vfxHandoff = null, clearedTracks = new Map()) {
   const previousByUid = new Map(db.shots.map(shot => [shot.uid, shot]));
   const changes = [];
   const usedUploads = new Set();
@@ -332,7 +332,9 @@ function commitState(next, actor, vfxHandoff = null) {
       && (getAssignee(previous, track) !== getAssignee(shot, track)
         || (track === 'vfx' && (previous.vfxAssignee == null) !== (shot.vfxAssignee == null))));
     if (shot === vfxHandoff && !assignments.includes('video')) assignments.push('video');
-    const history = [...(previous.assignmentHistory || [])];
+    const cleared = clearedTracks.get(shot.uid);
+    const history = (previous.assignmentHistory || []).filter(entry =>
+      !cleared || (entry.track && entry.track !== cleared));
     if (actor) {
       for (const track of assignments) {
         if (shot === vfxHandoff && track === 'vfx') continue;
@@ -903,6 +905,7 @@ function batchReviewStatus(req, res, track) {
   const next = structuredClone(db);
   const byUid = new Map(next.shots.map((shot, index) => [shot.uid, index]));
   const seen = new Set();
+  const clearedTracks = new Map();
   let changed = 0;
   for (const target of targets) {
     const index = byUid.get(target?.uid);
@@ -922,6 +925,7 @@ function batchReviewStatus(req, res, track) {
     if (seen.has(key) || (!clearReview && cell.status === status && status !== 'rework')) continue;
     seen.add(key);
     if (clearReview) {
+      clearedTracks.set(shot.uid, track);
       cell.latestComment = '';
       cell.latestImages = [];
       cell.history = [];
@@ -952,12 +956,26 @@ function batchReviewStatus(req, res, track) {
     ensureHistoryIds(shot, db.users);
     changed++;
   }
-  if (changed) commitState(next, actor);
+  if (changed) commitState(next, actor, null, clearedTracks);
   res.json({ ok: true, changed, state: publicState(req.reelUser) });
 }
 app.post('/api/reviews/video-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
 app.post('/api/reviews/vfx-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'vfx'));
 app.post('/api/reviews/image-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
+
+function hasScreeningFeedback(shot) {
+  if (shot.deferredIssues?.some(issue => !issue.resolved && issue.targetStage === 'screening')) return true;
+  return ['image', 'video'].some(track => {
+    const cell = shot.stages.draft[track];
+    if (cell.status === 'rework' || cell.latestImages?.length) return true;
+    const history = cell.history || [];
+    if (history.some(entry => !entry.clearedReview && isReviewOpinion(entry))) return true;
+    // Upload notes also populate latestComment, sometimes with a maker prefix.
+    const comment = cell.latestComment || '';
+    return isReviewOpinion({ comment }) && !history.some(entry =>
+      entry.comment && (comment === entry.comment || comment.endsWith('：' + entry.comment)));
+  });
+}
 
 function advanceEpisodeStage(req, res, from) {
   const actor = req.reelUser;
@@ -983,6 +1001,8 @@ function advanceEpisodeStage(req, res, from) {
   if (includeUnapproved && !canApproveTrack(actor, 'video')) {
     return res.status(403).json({ ok: false, error: '仅视频审核人可以跳过通过条件' });
   }
+  const includeFeedback = target.key === 'screening' && uid === undefined
+    && req.body.includeFeedback === true && canApproveTrack(actor, 'video');
   let changed = 0, alreadyStarted = 0, notApproved = 0, notStarted = 0, waitingForVfx = 0;
   const time = nowTimeBJ();
   const shots = db.shots.map(shot => {
@@ -1000,12 +1020,12 @@ function advanceEpisodeStage(req, res, from) {
       return shot;
     }
     const approved = isReviewStageApproved(shot, from);
-    if (!approved && !includeUnapproved) {
+    if (!approved && !includeUnapproved && !(includeFeedback && hasScreeningFeedback(shot))) {
       notApproved++;
       return shot;
     }
     const next = structuredClone(shot);
-    if (includeUnapproved && !approved) {
+    if (!approved) {
       if (target.key === 'screening') next.screeningForced = true;
       if (target.key === 'director') next.directorForced = true;
     }

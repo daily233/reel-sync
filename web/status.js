@@ -59,6 +59,17 @@
     return '';
   }
 
+  function reviewRecordComment(entry) {
+    return entry.comment === historyStatusText(entry) ? '' : (entry.comment || '');
+  }
+
+  function isReviewOpinion(entry) {
+    const action = entry.action || '';
+    if (/^(提交|联动)/.test(action)) return false;
+    const comment = reviewRecordComment(entry).trim();
+    return Boolean(entry.images?.length || (comment && comment !== '通过' && comment !== '无需返修'));
+  }
+
   function historyActionLabel(action, stage) {
     return aliases.has(action) ? getStatusMeta(action, stage).label : action;
   }
@@ -219,7 +230,7 @@
       (user?.perms?.imgMake && user.name === getAssignee(shot, 'image')));
   }
 
-  const api = { awaitingPrecheck, canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
+  const api = { reviewRecordComment, isReviewOpinion, awaitingPrecheck, canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

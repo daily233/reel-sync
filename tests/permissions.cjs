@@ -33,6 +33,7 @@ const shots = ['image', 'video', 'vfx'].map(id => ({
   ly: { folder: id, markedFrames: [], frames: [], totalFrames: 48, animFixState: 'none' }
 }));
 // A resettable shot isolates permission failures from invalid state transitions.
+shots[1].assignmentHistory = ['video', undefined, 'image'].map(track => ({ track, assignee: 'video', user: 'admin' }));
 shots[2].precheck = { status: 'started', history: [] };
 shots[0].stages.draft.image.history.push(
   { action: '审核返修', comment: '旧意见一', images: [] },
@@ -220,6 +221,19 @@ async function test(browser) {
       assert.equal(await page.innerText('#dwActionPanel #startProduction'), '通过（开始制作）');
       assert.equal((await checkAction('#startProduction')).status, 'started');
       assert.equal(await history.evaluate(el => el.open), false);
+      assert.equal(await page.innerText('#precheckReset'), '撤回/重置拍屏检查');
+      const summary = page.locator('td[data-shot="image"] details').filter({ hasText: '拍屏检查意见' });
+      assert.equal(await summary.evaluate(el => el.open), false);
+      assert.match(await summary.textContent(), /拍屏穿帮/);
+      for (const fullscreen of [false, true]) {
+        if (fullscreen) await page.click('#btnLyFullscreen');
+        else await page.focus('#precheckReset');
+        for (const playing of [true, false]) {
+          await page.keyboard.press('Space');
+          assert.equal(await page.evaluate(() => lyPlaying), playing);
+        }
+      }
+      await page.keyboard.press('Escape');
       await history.locator('summary').click();
       assert(await history.getByText('拍屏穿帮').isVisible());
       assert.equal((await state()).shots[0].stages.draft.image.status, 'todo');
@@ -276,13 +290,18 @@ async function test(browser) {
         const approved = read();
         assert.equal(approved.latestImages.length, 1);
         assert(await page.isVisible('#btnClearReview'));
-        await action(track + '-status', '#btnResetReview');
-        const todo = read();
-        assert.equal(todo.status, 'todo');
-        assert.equal(todo.latestComment, approved.latestComment);
-        assert.deepEqual(todo.latestImages, approved.latestImages);
-        assert.deepEqual(todo.history.slice(0, -1), approved.history);
+        assert.equal(await page.locator('#btnResetReview').count(), 0);
         if (track !== 'vfx') {
+          await page.evaluate(() => closeDrawer());
+          await page.click(`td[data-batch-field="${track}"][data-shot="${persisted(track).id}"]`, { button: 'right' });
+          assert(await page.isVisible('[data-batch-status="clear"]'));
+          await action(track + '-status', '[data-batch-status="todo"]');
+          const todo = read();
+          assert.equal(todo.status, 'todo');
+          assert.equal(todo.latestComment, approved.latestComment);
+          assert.deepEqual(todo.latestImages, approved.latestImages);
+          assert.deepEqual(todo.history.slice(0, -1), approved.history);
+          await open(track);
           const response = await post('reviews/' + track + '-status', {
             baseRev: (await state())._rev, targets: [{ uid: track, stage: 'draft' }], status: 'approved'
           });
@@ -300,6 +319,10 @@ async function test(browser) {
         assert.deepEqual(cleared.latestImages, []);
         assert.ok(beforeClear.history.filter(entry => entry.comment).length >= 2);
         assert.deepEqual(cleared.history, []);
+        if (track === 'video') {
+          assert.deepEqual(persisted(track).assignmentHistory.map(entry => entry.track), ['image']);
+          assert.doesNotMatch(await page.textContent('#dwHistoryList'), /制作人员变更/);
+        }
         assert.deepEqual(cleared.files, beforeClear.files);
         assert.equal(cleared.version, beforeClear.version);
         assert.doesNotMatch(await page.textContent('#dwHistoryList'), /旧意见|审核意见|送审/);
@@ -318,6 +341,12 @@ async function test(browser) {
           await page.click('#startProduction');
           await page.waitForSelector('#startProduction', { state: 'detached' });
           assert.equal(persisted(track).precheck.status, 'started');
+          const reset = page.waitForResponse(r => r.url().endsWith('/api/precheck'));
+          await page.click('#dwActionPanel #precheckReset');
+          assert.equal((await reset).status(), 200);
+          await page.waitForSelector('#startProduction');
+          assert.equal(persisted(track).precheck, undefined);
+          assert.match(await page.innerText('#dwActionPanel'), /待检查/);
         }
         await page.evaluate(() => closeDrawer());
       }
@@ -349,6 +378,59 @@ async function test(browser) {
       assert.equal(persisted('vfx').vfx.draft.status, 'todo');
       assert.equal(persisted('vfx').vfx.draft.latestComment, '');
       assert.deepEqual(persisted('vfx').stages, handed.stages);
+      await page.evaluate(() => closeDrawer());
+      assert.equal((await post('reviews/video-status', {
+        baseRev: (await state())._rev, targets: [{ uid: 'video', stage: 'draft' }], status: 'rework'
+      })).status(), 200);
+      await page.waitForFunction(() => db.shots.find(s => s.uid === 'video').stages.draft.video.status === 'rework');
+      const feedback = persisted('video').stages.draft.video;
+      await page.click('#btnOpenAdvanceStage');
+      assert.equal(await page.inputValue('#screeningScope'), 'feedback');
+      await action('advance-stage', '#btnConfirmAdvanceStage');
+      assert.equal(persisted('video').stages.screening.video.status, 'pending');
+      assert.deepEqual(persisted('video').stages.draft.video, feedback);
+      assert.equal(persisted('image').stages.screening.video.status, 'locked');
+
+      // Use live canvas streams because the uploaded fixture contains no encoded video.
+      await page.evaluate(() => {
+        const cell = db.shots.find(s => s.uid === 'video').stages.screening.video;
+        cell.version = 2;
+        cell.versions = [{ version: 1, files: cell.files }];
+        openTaskDrawer('video', 'screening', 'video');
+      });
+      for (const ids of [['reviewVideo'], ['cmpVidOld', 'cmpVidNew']]) {
+        if (ids.length === 2) await page.click('#btnCompareVersion');
+        await page.evaluate(ids => {
+          for (const id of ids) {
+            const canvas = document.createElement('canvas');
+            document.getElementById(id).srcObject = canvas.captureStream();
+            canvas.getContext('2d').fillRect(0, 0, 10, 10);
+          }
+        }, ids);
+        await page.focus('#dwCommentInput');
+        await page.keyboard.press('Space');
+        assert.equal(await page.inputValue('#dwCommentInput'), ' ');
+        await page.fill('#dwCommentInput', '');
+        await page.focus('#btnCompareVersion');
+        for (const paused of [false, true]) {
+          await page.keyboard.press('Space');
+          assert.deepEqual(await page.evaluate(ids => ids.map(id => document.getElementById(id).paused), ids),
+            ids.map(() => paused));
+        }
+      }
+      const nextState = await state();
+      const issues = [{ id: 1, targetStage: 'screening', text: '保留意见', resolved: false }];
+      nextState.shots.find(s => s.uid === 'image').deferredIssues = issues;
+      assert.equal((await post('state', { nextState, baseRev: nextState._rev })).status(), 200);
+      for (const includeFeedback of [false, true]) {
+        const result = await post('reviews/advance-stage', {
+          episode: 'EP401', from: 'draft', onlyApproved: true, includeFeedback, baseRev: (await state())._rev
+        });
+        assert.equal(result.status(), 200);
+        assert.equal((await result.json()).changed, Number(includeFeedback));
+        assert.deepEqual(persisted('image').deferredIssues, issues);
+      }
+      assert.equal(persisted('image').stages.screening.video.status, 'pending');
       await page.close();
       continue;
     }

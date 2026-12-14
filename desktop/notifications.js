@@ -11,6 +11,9 @@ function createAlerts(tray, icon, blank, Notification, open, clock = globalThis,
   let user = null;
   let timer = null;
   const active = new Set();
+  const pending = new Set();
+  let batchTimer = null;
+  let recent = null;
 
   const unread = new Map();
   let sequence = 0;
@@ -66,6 +69,10 @@ function createAlerts(tray, icon, blank, Notification, open, clock = globalThis,
   }
 
   function ignore() {
+    if (batchTimer !== null) clock.clearTimeout(batchTimer);
+    batchTimer = null;
+    pending.clear();
+    recent = null;
     unread.clear();
     stop();
     refresh();
@@ -103,17 +110,41 @@ function createAlerts(tray, icon, blank, Notification, open, clock = globalThis,
       }, 500);
     }
     if (!Notification.isSupported()) return;
-    const notice = new Notification({ title: task.title, body: task.body, icon });
+    // Keep tray updates immediate and bound the wait even during sustained pushes.
+    if (recent && Date.now() - recent.time < 1000) {
+      for (const entry of recent.batch) pending.add(entry);
+      if (active.delete(recent.notice)) recent.notice.close();
+    }
+    recent = null;
+    pending.add(unread.get(key));
+    if (batchTimer === null) batchTimer = clock.setTimeout(flush, 1000);
+  }
+
+  function flush() {
+    batchTimer = null;
+    const batch = [...pending].filter(entry => unread.get(entry.key) === entry);
+    pending.clear();
+    if (!batch.length) return;
+    const { task } = batch[0];
+    const summary = batch.length > 1;
+    const title = summary ? `收到 ${batch.length} 条新消息` : task.title;
+    const body = summary ? batch.slice(0, 2).map(({ task }) =>
+      [task.shotId, task.title || task.body || task.shotUid].filter(Boolean).join(' · ').slice(0, 50)
+    ).join('\n') : task.body;
+    const notice = new Notification({ title, body, icon });
+    recent = { notice, batch, time: Date.now() };
     active.add(notice);
     const release = () => active.delete(notice);
     notice.once('close', release);
     notice.once('failed', release);
     notice.once('click', () => {
       if (!active.delete(notice) || !isPersonal(task, user)) return;
-      unread.delete(key);
+      for (const entry of batch) {
+        if (unread.get(entry.key) === entry) unread.delete(entry.key);
+      }
       stop();
       refresh();
-      open(task);
+      open(summary ? { recipientId: user.id, openTodo: true } : task);
     });
     notice.show();
   }
