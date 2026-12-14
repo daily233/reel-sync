@@ -766,12 +766,16 @@ app.post('/api/reviews/vfx-approve', requireUser, requireLeader, checkReviewRevi
 function batchReviewStatus(req, res, track) {
   const actor = req.reelUser;
   const image = track === 'image';
-  const label = image ? '氛围帧' : '视频';
-  const allowedStatuses = image ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
+  const vfx = track === 'vfx';
+  const label = trackLabels[track];
+  const allowedStatuses = vfx ? ['todo'] : image ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
   if (!(actor.perms?.all || actor.perms?.manage || actor.perms?.[image ? 'imgReview' : 'vidReview'])) {
     return res.status(403).json({ ok: false, error: `无权批量切换${label}状态` });
   }
-  const { targets, status } = req.body;
+  const { targets, status, clearReview = false } = req.body;
+  if (typeof clearReview !== 'boolean' || (clearReview && status !== 'todo')) {
+    return res.status(400).json({ ok: false, error: '清空意见时必须重置为待制作' });
+  }
   if (!Array.isArray(targets) || !targets.length || !allowedStatuses.includes(status)) {
     return res.status(400).json({ ok: false, error: '请选择镜头和目标状态' });
   }
@@ -787,15 +791,17 @@ function batchReviewStatus(req, res, track) {
     const shot = next.shots[index];
     const stage = target?.stage;
     const cell = reviewCell(shot, stage, track);
-    if (!stages.includes(stage) || !cell || !hasReviewStageStarted(shot, stage)) {
+    if (!stages.includes(stage) || !cell || !hasReviewStageStarted(shot, stage) || (vfx && (!shot.hasVfx || stage !== 'draft'))) {
       return res.status(400).json({ ok: false, error: `批量操作包含未开放的${label}审核项` });
     }
     const nextStage = reviewStages[reviewStages.findIndex(item => item.key === stage) + 1];
-    if (hasReviewStageStarted(shot, nextStage.key) || (!image && getActiveVfxStage(shot) !== 'done')) {
+    const reopenFinal = status === 'todo' && nextStage.key === 'done';
+    if (!vfx && ((!reopenFinal && hasReviewStageStarted(shot, nextStage.key))
+      || (!image && getActiveVfxStage(shot) !== 'done'))) {
       return res.status(400).json({ ok: false, error: '已交接或仍待特效通过的审核项不能切换状态' });
     }
     const key = JSON.stringify([shot.uid, stage]);
-    if (seen.has(key) || (cell.status === status && status !== 'rework')) continue;
+    if (seen.has(key) || (!clearReview && cell.status === status && status !== 'rework')) continue;
     seen.add(key);
     const time = nowTimeBJ();
     const entry = {
@@ -805,9 +811,18 @@ function batchReviewStatus(req, res, track) {
     entry.comment = status === 'rework' ? defaultReworkComment(stage) : historyStatusText(entry);
     (cell.history ??= []).push(entry);
     cell.status = status;
-    if (status === 'rework') {
+    if (clearReview) {
+      entry.action = '清空（重置状态）';
+      entry.clearedReview = true;
+      cell.latestComment = '';
+      cell.latestImages = [];
+    } else if (status === 'rework') {
       cell.latestComment = entry.comment;
       cell.latestImages = [];
+    }
+    if (status === 'todo') {
+      if (reopenFinal || vfx) delete shot.finalized;
+      if (image) cell.escalatedFromVideo = false;
     }
     if (image && status === 'approved') {
       const video = reviewCell(shot, stage, 'video');
@@ -820,6 +835,7 @@ function batchReviewStatus(req, res, track) {
   res.json({ ok: true, changed, state: publicState() });
 }
 app.post('/api/reviews/video-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
+app.post('/api/reviews/vfx-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'vfx'));
 app.post('/api/reviews/image-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'image'));
 
 function advanceEpisodeStage(req, res, from) {
@@ -918,8 +934,8 @@ app.post('/api/reviews/comment', requireUser, requireLeader, checkReviewRevision
     return res.status(400).json({ ok: false, error: '意见附图无效' });
   }
   const oldText = entry.comment === historyStatusText(entry) ? '' : entry.comment;
-  if ((!text && !attachments.length) || text.length > 8000 || (!oldText && !oldImages.length)) {
-    return res.status(400).json({ ok: false, error: '请输入意见正文或附上图片' });
+  if (typeof comment !== 'string' || text.length > 8000 || (!oldText && !oldImages.length)) {
+    return res.status(400).json({ ok: false, error: '审核意见无效或过长' });
   }
   const current = cell.history.findLast(item => {
     const imagesMatch = isDeepStrictEqual(cell.latestImages || [], item.images || []);

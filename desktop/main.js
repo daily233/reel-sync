@@ -88,6 +88,7 @@ let activeCfg = null;
 let mainWin = null;
 let tray;
 let alerts;
+let preview;
 const { createAlerts } = require('./notifications');
 let todoWin = null;
 let connectionAttempt = 0;
@@ -147,7 +148,7 @@ function ensureMainWin() {
   mainWin.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) alerts?.setUser(null);
   });
-  mainWin.on('closed', () => { mainWin = null; if (todoWin) todoWin.close(); });
+  mainWin.on('closed', () => { mainWin = null; preview?.destroy(); if (todoWin) todoWin.close(); });
   return mainWin;
 }
 
@@ -259,9 +260,12 @@ function setupTray() {
   tray.on('click', open);
   tray.on('double-click', open);
   const blank = nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4), { width: 16, height: 16 });
-  alerts = createAlerts(tray, ICON_PATH, blank, Notification, focusMain);
+  preview = require('./tray-preview')(tray);
+  alerts = createAlerts(tray, ICON_PATH, blank, Notification, focusMain, globalThis, preview);
+  preview.bind(alerts);
   app.once('will-quit', () => {
     alerts.setUser(null);
+    preview.destroy();
     tray.destroy();
   });
 }

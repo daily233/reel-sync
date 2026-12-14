@@ -7,10 +7,10 @@ const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'reelsync-perm
 process.env.REELSYNC_DATA_DIR = dir;
 process.env.PORT = '0';
 
-const users = ['image', 'video', 'vfx', 'lead', 'admin'].map((name, i) => ({
+const users = ['image', 'video', 'vfx', 'lead', 'admin', 'reviewer'].map((name, i) => ({
   id: name === 'admin' ? 'u_admin' : name, name, phone: String(13800000000 + i),
   password: 'test-only', status: 'approved',
-  perms: [{ imgMake: true }, { vidMake: true }, { vidMake: true }, { imgReview: true }, { all: true }][i]
+  perms: [{ imgMake: true }, { vidMake: true }, { vidMake: true }, { imgReview: true }, { all: true }, { imgReview: true, vidReview: true }][i]
 }));
 const cell = status => ({ status, version: 0, history: [], files: [], latestImages: [], latestComment: '' });
 const shots = ['image', 'video', 'vfx'].map(id => ({
@@ -59,6 +59,106 @@ async function test(browser) {
     const approval = { baseRev, targets: [{ uid: 'image', stage: 'draft' }], status: 'approved' };
     await page.waitForSelector('#masterTableBody td[data-col="id"]');
     await page.locator('#masterTableBody td[data-col="id"]').first().click({ button: 'right' });
+    if (id === 'reviewer') {
+      await page.keyboard.press('Escape');
+      const persisted = uid => JSON.parse(fs.readFileSync(path.join(dir, 'reelsync.json'))).shots.find(s => s.uid === uid);
+      const action = async (route, selector) => {
+        const response = page.waitForResponse(r => r.url() === url + '/api/reviews/' + route);
+        await page.click(selector);
+        assert.equal((await response).status(), 200, route);
+        await page.waitForFunction(() => !reviewRequest);
+      };
+      const open = track => page.evaluate(track => openTaskDrawer(track === 'image' ? 'renamed' : track, 'draft', track, true), track);
+      const recipient = '[data-recipient="video"]';
+      for (const track of ['vfx', 'image', 'video']) {
+        if (track === 'image') {
+          const reset = await post('reviews/image-status', { ...approval, status: 'todo', baseRev: (await state())._rev });
+          assert.equal(reset.status(), 200);
+          assert.equal(persisted(track).stages.draft.image.status, 'todo');
+          const pending = await post('reviews/image-status', { ...approval, status: 'pending', baseRev: (await state())._rev });
+          assert.equal(pending.status(), 200);
+          await page.waitForFunction(() => db.shots[0].stages.draft.image.status === 'pending');
+        }
+        await open(track);
+        await page.fill('#dwCommentInput', '审核意见');
+        await page.setInputFiles('#cmtImgInput', {
+          name: 'review.png', mimeType: 'image/png', buffer: Buffer.from('review')
+        });
+        await page.waitForFunction(() => commentImages.length === 1 && !selectedTask.pendingCommentUploads);
+        if (track === 'vfx') {
+          await page.click('#btnApprove');
+          await page.waitForSelector(recipient);
+          await page.keyboard.press('Escape');
+          assert.equal(await page.isVisible(recipient), false);
+          await page.click('#btnApprove');
+          await action('vfx-approve', recipient);
+          assert.equal(persisted(track).vidAssignee, 'video');
+        } else {
+          const saved = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
+          await page.click('#btnApprove');
+          assert.equal((await saved).status(), 200);
+        }
+        const read = () => track === 'vfx' ? persisted(track).vfx.draft : persisted(track).stages.draft[track];
+        assert.equal(read().status, 'approved');
+        assert.match(read().latestComment, /审核意见/);
+        await open(track);
+        const approved = read();
+        assert.equal(approved.latestImages.length, 1);
+        assert(await page.isVisible('#btnClearReview'));
+        await action(track + '-status', '#btnResetReview');
+        const todo = read();
+        assert.equal(todo.status, 'todo');
+        assert.equal(todo.latestComment, approved.latestComment);
+        assert.deepEqual(todo.latestImages, approved.latestImages);
+        assert.deepEqual(todo.history.slice(0, -1), approved.history);
+        if (track !== 'vfx') {
+          const response = await post('reviews/' + track + '-status', {
+            baseRev: (await state())._rev, targets: [{ uid: track, stage: 'draft' }], status: 'approved'
+          });
+          assert.equal(response.status(), 200);
+          await page.waitForFunction(track => db.shots.find(s => s.uid === track).stages.draft[track].status === 'approved', track);
+        }
+        const beforeClear = read();
+        await action(track + '-status', '#btnClearReview');
+        const cleared = read();
+        assert.equal(cleared.status, 'todo');
+        assert.equal(cleared.latestComment, '');
+        assert.deepEqual(cleared.latestImages, []);
+        assert.deepEqual(cleared.history.slice(0, -1), beforeClear.history);
+        assert.deepEqual(cleared.files, beforeClear.files);
+        assert.equal(cleared.history.at(-1).clearedReview, true);
+        await page.click('[data-edit-review]');
+        await page.click('[data-clear-review]');
+        await action('comment', '.review-edit-form button[type=submit]');
+        assert.equal(read().latestComment, '');
+        assert.deepEqual(read().latestImages, []);
+        assert.equal(read().history.find(e => e.id === approved.history.at(-1).id).comment, '');
+        await page.evaluate(() => closeDrawer());
+      }
+      await page.click('td[data-col="id"][data-shot="vfx"]', { button: 'right' });
+      await page.locator('#shotContextMenu [data-vfx-approve]').dispatchEvent('click', { clientX: 1279, clientY: 719 });
+      await page.waitForSelector(recipient);
+      assert(await page.locator('#makerPickerMenu').evaluate(menu => {
+        const rect = menu.getBoundingClientRect();
+        return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+      }));
+      await page.mouse.click(2, 2);
+      assert.equal(await page.isVisible(recipient), false);
+      await page.click('td[data-batch-field="vfx"][data-shot="vfx"]', { button: 'right' });
+      await page.click('#makerPickerMenu [data-vfx-approve]');
+      await action('vfx-approve', '[data-recipient="reviewer"]');
+      const handed = persisted('vfx');
+      assert.equal(handed.vfx.draft.status, 'approved');
+      assert.equal(handed.vidAssignee, 'reviewer');
+      assert.equal(handed.assignmentHistory.at(-1).assignee, 'reviewer');
+      await open('vfx');
+      await action('vfx-status', '#btnClearReview');
+      assert.equal(persisted('vfx').vfx.draft.status, 'todo');
+      assert.equal(persisted('vfx').vfx.draft.latestComment, '');
+      assert.deepEqual(persisted('vfx').stages, handed.stages);
+      await page.close();
+      continue;
+    }
     if (id === 'lead' || id === 'admin') {
       assert(await page.isVisible('#shotContextMenu'));
       if (id === 'lead') {
@@ -69,6 +169,9 @@ async function test(browser) {
         assert.deepEqual(await observers.video.evaluate(() => notices.filter(n => n.shotUid === 'image')), []);
         assert.deepEqual(await observers.image.evaluate(() => {
           const notice = notices.find(n => n.shotUid === 'image');
+          clickNotice({ ...notice, openTodo: true });
+          if (!document.querySelector('#todoFloatBody').offsetHeight) throw Error('Tray did not open todos');
+          closeTodoWin();
           clickNotice(notice);
           return [notice.recipientId, selectedTask.shotId, selectedTask.stageKey, selectedTask.trackKey];
         }), ['image', 'image', 'draft', 'image']);
@@ -116,6 +219,13 @@ async function test(browser) {
       'episodes/archive', 'ly/sync', 'paths/scan-episodes']) {
       assert.equal((await post(route, approval)).status(), 403, route);
     }
+    for (const track of ['image', 'video', 'vfx']) {
+      const target = { uid: track, stage: 'draft' };
+      for (const clearReview of [false, true]) {
+        assert.equal((await post('reviews/' + track + '-status', { baseRev, targets: [target], status: 'todo', clearReview })).status(), 403);
+      }
+      assert.equal((await post('reviews/comment', { ...target, baseRev, track, id: 'entry', comment: '', images: [] })).status(), 403);
+    }
     const image = id === 'image';
     const wrong = image ? 'video' : 'image';
     const upload = (shotId, trackKey, extra = {}) => page.request.post(url + '/api/upload', {
@@ -152,7 +262,7 @@ async function test(browser) {
     assert.equal(target.latestComment, '送审');
     assert.equal(target.pendingUploadVersion, 1);
     assert.equal(target.files.length, image ? 2 : 1);
-    assert.equal(await page.locator('[data-edit-review]').count(), 0);
+    assert.equal(await page.locator('[data-edit-review], #btnResetReview, #btnClearReview').count(), 0);
     for (const file of [target.files[0], target.versions[0].files[0]]) {
       assert.equal(fs.readFileSync(file.diskPath, 'utf8'), id);
     }

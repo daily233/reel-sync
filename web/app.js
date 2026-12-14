@@ -65,7 +65,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/paths/scan-episodes', '/api/ly/sync', '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/vfx-approve', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
+  '/api/paths/scan-episodes', '/api/ly/sync', '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/vfx-approve', '/api/reviews/vfx-status', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -235,7 +235,7 @@ function connectWS() {
       if (task.shotUid && (!shot || getAssignee(shot, task.track) !== task.maker)) return;
       showToast(task.title, task.body, task);
       if (!IS_TODO_ONLY && shot && currentUserId && task.recipientId === currentUserId && getCurrentUser()) {
-        window.reelDesktop?.notifyShot?.(task);
+        window.reelDesktop?.notifyShot?.({ ...task, shotId: shot.id });
       }
     }
   };
@@ -329,7 +329,8 @@ function getReviewLineage(shot, stage, track) {
 }
 function getReviewPreview(shot, stage, track) {
   const lineage = getReviewLineage(shot, stage, track);
-  return lineage.findLast(({ cell }) => latestReviewComment(cell) || cell.latestImages?.length)?.cell
+  return lineage.findLast(({ cell }) => latestReviewComment(cell) || cell.latestImages?.length
+    || cell.history?.some(entry => entry.clearedReview))?.cell
     || getCell(shot, stage, track);
 }
 function isHandedOff(shot, stage) {
@@ -1363,12 +1364,7 @@ function renderDrawer() {
     }
   } else if (vfxApproval || (meta.queue === 'review' && cell.status !== 'wait_confirm')) {
     const showVfxMaker = trackKey === 'vfx' && stageKey === 'draft';
-    const vfxMaker = getAssignee(shot, 'vfx');
-    const currentVideoMaker = getAssignee(shot, 'video');
-    const recipients = showVfxMaker ? [...new Set([vfxMaker, currentVideoMaker, currentRole, ...getVidMakers()])]
-      .filter(name => getUsers().some(user => user.name === name && user.status !== 'pending')) : [];
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#fbbf24;">⏳ 等待 ${escapeHtml(reviewer)} 审核</div>` : `
-      ${showVfxMaker ? `<div style="display:flex;justify-content:space-between;align-items:center;"><label for="vfxNextMaker" style="color:#fbbf24;">特效通过后推送给</label><select id="vfxNextMaker" required><option value="" disabled>选择接手人</option>${recipients.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}${name === currentRole ? '（本人）' : ''}</option>`).join('')}</select></div>` : ''}
       <div id="reviewCommentComposer" class="review-comment-composer">
         <textarea id="dwCommentInput" rows="2" placeholder="填写审核意见，可粘贴或拖入图片..."></textarea>
         <button id="btnAddCmtImg" type="button" title="附上意见图片" aria-label="附上意见图片">${attachmentIcon}</button>
@@ -1389,14 +1385,9 @@ function renderDrawer() {
       pushLy.checked = Boolean(task.pushLy);
       pushLy.onchange = () => { task.pushLy = pushLy.checked; };
       const reject = document.getElementById('btnReject');
-      const nextMaker = document.getElementById('vfxNextMaker');
-      if (nextMaker) {
-        nextMaker.value = task.vfxNextMaker ?? (recipients.includes(currentVideoMaker) ? currentVideoMaker : '');
-        nextMaker.onchange = () => { task.vfxNextMaker = nextMaker.value; };
-      }
       if (vfxRecovery) reject.classList.add('hidden');
       const approve = document.getElementById('btnApprove');
-      if (showVfxMaker) approve.textContent = '审核通过并推送混制';
+      if (showVfxMaker) approve.textContent = '审核通过 ▸';
       if (vfxRecovery) approve.textContent = '推送混制';
       reject.disabled = approve.disabled = Boolean(task.pendingCommentUploads || drawerReworkTask === task || task.vfxSaving);
       input.value = window._draftCommentText || '';
@@ -1425,19 +1416,19 @@ function renderDrawer() {
         event.preventDefault();
         for (const file of event.dataTransfer.files) if (file.type.startsWith('image/')) void uploadCmtFile(file);
       };
-      const approveReview = async () => {
+      const approveReview = async maker => {
         const msg = document.getElementById('dwCommentInput').value.trim();
         if (trackKey === 'vfx') {
-          if (task.vfxSaving || task.pendingCommentUploads || (nextMaker && !nextMaker.reportValidity())) return;
+          if (task.vfxSaving || task.pendingCommentUploads) return;
           task.vfxSaving = true;
           reject.disabled = approve.disabled = true;
           try {
             const result = await writeReview('/api/reviews/vfx-approve', {
-              uid: shot.uid, stage: stageKey, maker: nextMaker?.value, comment: msg, images: [...commentImages], pushLy: pushLy.checked
+              uid: shot.uid, stage: stageKey, maker, comment: msg, images: [...commentImages], pushLy: pushLy.checked
             });
             if (result && selectedTask === task) {
               closeDrawer();
-              showToast('已推送混制', nextMaker?.value || shot.id);
+              showToast('已推送混制', maker || shot.id);
             }
           } finally {
             task.vfxSaving = false;
@@ -1471,7 +1462,10 @@ function renderDrawer() {
       } else {
         reject.onclick = () => rejectReview(false);
       }
-      approve.onclick = approveReview;
+      approve.onclick = event => {
+        if (showVfxMaker) openVfxRecipients(event, shot, approveReview);
+        else approveReview();
+      };
     }
   } else if (cell.status === 'wait_confirm') {
     panel.innerHTML = !canRev ? `<div style="text-align:center;color:#22d3ee;">⏳ 待 ${escapeHtml(reviewer)} 确认是否需要返修</div>` : `
@@ -1515,6 +1509,10 @@ function renderDrawer() {
       await pushState();
     };
     panel.append(button);
+  }
+
+  if (cell.status !== 'locked' && (trackKey === 'vfx' || stageKey === 'director' || !isHandedOff(shot, stageKey))) {
+    appendResetActions(panel, trackKey, [{ uid: shot.uid, stage: stageKey }], cell.status);
   }
 
   const history = document.getElementById('dwHistoryDetails');
@@ -1564,7 +1562,7 @@ function renderReviewHistory(shot, stage, track) {
     });
   })).reverse()
     .sort((a, b) => reviewRecordTime(b.entry) - reviewRecordTime(a.entry));
-  const latest = records.find(record => !record.assignment && isReviewOpinion(record.entry));
+  const latest = records.find(record => !record.assignment && (record.entry.clearedReview || isReviewOpinion(record.entry)));
   const ordered = latest ? [latest, ...records.filter(record => record !== latest)] : records;
   const approved = getCell(shot, stage, track).status === 'approved' || (track !== 'vfx' && isHandedOff(shot, stage));
   const reviews = ordered.map(record => {
@@ -1579,12 +1577,12 @@ function renderReviewHistory(shot, stage, track) {
     const author = getUsers().find(user => user.id === entry.authorId);
     const editable = isAdmin() && !(track === 'vfx' && source === 'director') && (comment || entry.images?.length) && canEditReview(getCurrentUser(), author);
     const editing = editable && reviewEdit?.id === entry.id && reviewEdit.source === source;
-    return `<article class="review-record${record === latest && !approved ? ' review-record-highlight' : ''}">
+    return `<article class="review-record${record === latest && !entry.clearedReview && !approved ? ' review-record-highlight' : ''}">
       ${editing ? `<form class="review-edit-form"><div class="review-comment-composer">
         <textarea aria-label="意见正文" maxlength="8000">${escapeHtml(reviewEdit.text)}</textarea>
         <button type="button" data-choose-review-image title="附上意见图片" aria-label="附上意见图片">${attachmentIcon}</button>
         <input type="file" accept="image/*" multiple class="hidden" />
-      </div><div data-review-edit-images></div><div><button type="submit" class="btn-primary">保存</button> <button type="button" data-cancel-review>取消</button></div></form>`
+      </div><div data-review-edit-images></div><div><button type="submit" class="btn-primary">保存</button> <button type="button" data-clear-review>清空意见及附图</button> <button type="button" data-cancel-review>取消</button></div></form>`
         : `<div class="review-record-main">${comment ? `<div class="review-record-body">${escapeHtml(comment)}</div>` : ''}
           ${editable ? `<button type="button" data-edit-review="${escapeHtml(entry.id)}" data-review-stage="${source}" title="编辑意见" aria-label="编辑意见"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16z"/></svg></button>` : ''}</div>`}
       ${editing ? '' : renderThumbStrip(entry.images)}
@@ -1620,6 +1618,11 @@ function renderReviewHistory(shot, stage, track) {
         <button type="button" data-remove-review-image="${index}" aria-label="移除附图" title="移除附图">×</button></div>`).join('');
       submit.disabled = Boolean(draft.uploading);
     }
+    form.querySelector('[data-clear-review]').onclick = () => {
+      input.value = draft.text = '';
+      draft.images = [];
+      showImages();
+    };
     images.onclick = event => {
       if (!event.target.matches('[data-remove-review-image]')) return;
       draft.images.splice(Number(event.target.dataset.removeReviewImage), 1);
@@ -1770,9 +1773,8 @@ function openShotContextMenu(e, shots) {
   const m = document.getElementById('shotContextMenu');
   document.getElementById('ctxDeleteLabel').textContent = `删除选中的 ${ctxTargetShots.length} 个镜头`;
   document.getElementById('btnCtxRenameShot').classList.toggle('hidden', ctxTargetShots.length !== 1);
-  m.classList.remove('hidden');
-  m.style.left = Math.max(0, Math.min(e.clientX, window.innerWidth - m.offsetWidth)) + 'px';
-  m.style.top = Math.max(0, Math.min(e.clientY, window.innerHeight - m.offsetHeight)) + 'px';
+  addVfxApproval(m, shots);
+  showReviewMenu(e, m);
 }
 const renameShotDialog = document.getElementById('renameShotDialog');
 const renameShotNumber = document.getElementById('renameShotNumber');
@@ -1830,9 +1832,9 @@ document.getElementById('btnCtxDeleteShots').onclick = () => {
 document.addEventListener('click', () => document.getElementById('shotContextMenu').classList.add('hidden'));
 
 // ==================== 8. 独立待办浮窗 & 目录与权限管理 ====================
-function renderTodoFloat() {
+function renderTodoFloat(target) {
   const items = [];
-  const shots = IS_TODO_ONLY ? db.shots : db.shots.filter(shot => !hasShotFilters() || ((shot.episode || db.config.episode) === getActiveEpisode() && (!episodeStage || hasReviewStageStarted(shot, episodeStage)) && matchesShotFilters(shot)));
+  const shots = IS_TODO_ONLY || target?.openTodo ? db.shots : db.shots.filter(shot => !hasShotFilters() || ((shot.episode || db.config.episode) === getActiveEpisode() && (!episodeStage || hasReviewStageStarted(shot, episodeStage)) && matchesShotFilters(shot)));
   shots.forEach(s => {
     const episode = s.episode || db.config.episode || 'EP401';
     const ak = getActiveStageKey(s);
@@ -1856,6 +1858,19 @@ function renderTodoFloat() {
   document.getElementById('todoFloatBadge').textContent = items.length;
   document.getElementById('todoFloatRole').textContent = `(${currentRole})`;
   document.getElementById('todoFloatBody').innerHTML = items.length === 0 ? `<div style="text-align:center;color:var(--muted);padding:16px;">🎉 暂无待办</div>` : items.map(it => `<div class="sub-card" onclick="handleTodoClick(${inlineArg(it.shotId)},${inlineArg(it.type || 'task')},${inlineArg(it.sk || '')},${inlineArg(it.tk || '')},${inlineArg(it.episode)})"><div style="display:flex;justify-content:space-between;font-weight:600;"><span class="mono">${escapeHtml(it.shotId)}</span><span>${escapeHtml(it.label)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(it.sub)}${it.credit ? `<small class="vfx-credit">特效：${escapeHtml(it.credit)}</small>` : ''}</div></div>`).join('');
+  if (!target?.shotUid) return;
+  const shot = db.shots.find(s => s.uid === target.shotUid);
+  if (!shot) return;
+  const matches = it => it.shotId === shot.id && it.episode === (shot.episode || db.config.episode || 'EP401');
+  let index = items.findIndex(it => matches(it) && (target.kind === 'ly'
+    ? it.type === 'ly' : it.tk === target.track && (!target.stage || it.sk === target.stage)));
+  if (index < 0) index = items.findIndex(matches);
+  const row = document.getElementById('todoFloatBody').children[index];
+  if (row) {
+    row.style.outline = '2px solid var(--primary)';
+    row.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
 }
 
 window.closeTodoWin = () => {
@@ -1883,6 +1898,14 @@ window.handleTodoClick = (shotId, type, sk, tk, episode) => {
 };
 if (!IS_TODO_ONLY && window.reelDesktop?.onFocusShot) {
   window.reelDesktop.onFocusShot(target => {
+    if (target.openTodo) {
+      if (!getCurrentUser() || target.recipientId !== currentUserId) return;
+      document.getElementById('todoFloatingWin').classList.remove('hidden');
+      document.getElementById('todoFloatBody').classList.remove('hidden');
+      const located = renderTodoFloat(target);
+      // A completed task can still have an unread notification. Locate its shot below.
+      if (located || !target.shotUid) return;
+    }
     if (!target.shotUid) {
       return handleTodoClick(target.shotId, target.type, target.sk, target.tk, target.episode);
     }
@@ -2617,6 +2640,10 @@ document.addEventListener('click', () => document.getElementById('gearDropdown')
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !lyFullscreen.open) {
+    if (!batchMenu.classList.contains('hidden') || !document.getElementById('shotContextMenu').classList.contains('hidden')) {
+      clearCellSelection();
+      return;
+    }
     clearCellSelection();
     if (quickReworkDraft) { closeQuickRework(); return; }
     const modal = document.getElementById('clickImgModal');
@@ -2899,6 +2926,82 @@ function batchCells(field) {
   return [...batchTable.querySelectorAll(`td[data-batch-field="${field}"]`)];
 }
 
+document.addEventListener('pointerdown', event => {
+  if (!batchMenu.contains(event.target)) batchMenu.classList.add('hidden');
+  const context = document.getElementById('shotContextMenu');
+  if (!context.contains(event.target)) context.classList.add('hidden');
+}, true);
+
+function showReviewMenu(event, menu) {
+  menu.style.overflowY = 'auto';
+  menu.style.maxHeight = 'min(260px, 100vh)';
+  menu.style.maxWidth = '100vw';
+  menu.style.minWidth = 'min(160px, 100vw)';
+  menu.style.left = menu.style.top = '0px';
+  menu.classList.remove('hidden');
+  positionPicker(event, menu, menu.offsetWidth, menu.offsetHeight);
+}
+
+function openVfxRecipients(event, shot, onSelect) {
+  event.stopPropagation();
+  if (!canReviewTrack('vfx')) return;
+  const names = new Set([getAssignee(shot, 'vfx'), getAssignee(shot, 'video'), currentRole, ...getVidMakers()]);
+  batchMenu.innerHTML = '<div class="picker-title">推送给混制制作人</div>';
+  for (const name of names) {
+    if (!name || !getUsers().some(user => user.name === name && user.status !== 'pending')) continue;
+    const button = document.createElement('button');
+    button.dataset.recipient = name;
+    button.textContent = name === currentRole ? name + '（本人）' : name;
+    button.onclick = () => {
+      batchMenu.classList.add('hidden');
+      onSelect(name);
+    };
+    batchMenu.append(button);
+  }
+  showReviewMenu(event, batchMenu);
+}
+
+function addVfxApproval(menu, shots) {
+  menu.querySelector('[data-vfx-approve]')?.remove();
+  const [shot] = shots;
+  if (shots.length !== 1 || !canReviewTrack('vfx') || getActiveVfxStage(shot) !== 'draft'
+    || shot.vfx.draft.status === 'locked') return;
+  const button = document.createElement('button');
+  button.dataset.vfxApprove = '';
+  button.textContent = '审核通过并推送给… ▸';
+  button.onclick = event => {
+    menu.classList.add('hidden');
+    openVfxRecipients(event, shot, async maker => {
+      const saved = await writeReview('/api/reviews/vfx-approve', { uid: shot.uid, stage: 'draft', maker });
+      if (saved) {
+        clearCellSelection();
+        showToast('已推送混制', maker);
+      }
+    });
+  };
+  menu.prepend(button);
+}
+
+function appendResetActions(container, track, targets, currentStatus) {
+  if (!canBatchField(track)) return;
+  const menu = container === batchMenu;
+  for (const clearReview of [false, true]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = clearReview ? '清空（重置状态）' : '切回待制作';
+    button.title = clearReview ? '切回待制作并清空当前审核意见和附图，保留历史记录' : '保留当前审核意见和附图';
+    button.disabled = !clearReview && currentStatus === 'todo';
+    if (menu) button.dataset.batchStatus = clearReview ? 'clear' : 'todo';
+    else button.id = clearReview ? 'btnClearReview' : 'btnResetReview';
+    button.onclick = async () => {
+      if (menu) batchMenu.classList.add('hidden');
+      const saved = await writeReview(`/api/reviews/${track}-status`, { targets, status: 'todo', clearReview });
+      if (saved && menu) clearCellSelection();
+    };
+    container.append(button);
+  }
+}
+
 function openBatchStatusMenu(event, track, shots, selection) {
   if (!isAdmin()) return;
   const episode = getActiveEpisode();
@@ -2907,9 +3010,9 @@ function openBatchStatusMenu(event, track, shots, selection) {
     stageKey: track === 'vfx' ? getActiveVfxStage(shot) : displayedReviewStage(shot)
   }));
   const label = trackLabels[track];
-  const choices = track === 'vfx' ? ['rework']
+  const choices = track === 'vfx' ? ['todo', 'rework']
     : track === 'image' ? ['todo', 'pending', 'rework', 'approved'] : videoReviewStatuses;
-  batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.filter(status => status !== 'approved' || canReviewTrack(track)).map(status =>
+  batchMenu.innerHTML = `<div class="picker-title">切换 ${targets.length} 项${label}状态</div>` + choices.filter(status => status !== 'todo' && (status !== 'approved' || canReviewTrack(track))).map(status =>
     `<button type="button" data-batch-status="${status}">${getStatusMeta(status, episodeStage || targets[0].stageKey).label}</button>`
   ).join('');
   for (const button of batchMenu.querySelectorAll('[data-batch-status]')) {
@@ -2927,7 +3030,9 @@ function openBatchStatusMenu(event, track, shots, selection) {
       if (saved && selection === selShots) clearCellSelection();
     };
   }
-  positionPicker(event, batchMenu, 170, 275);
+  appendResetActions(batchMenu, track, targets.map(({ uid, stageKey }) => ({ uid, stage: stageKey })));
+  if (track === 'vfx') addVfxApproval(batchMenu, shots);
+  showReviewMenu(event, batchMenu);
 }
 
 document.addEventListener('mousedown', event => {
@@ -3004,19 +3109,25 @@ window.openStatusPicker = (event, shotId, stageKey, trackKey, episode = getActiv
   if (!menu || !shot) return;
   const cell = getCell(shot, stageKey, trackKey);
   if (!cell) return;
-  menu.innerHTML = QUICK_STATUSES.filter(status => (trackKey !== 'vfx' || status !== 'director_review') && (allowQuickRework || status !== 'rework')
+  menu.innerHTML = QUICK_STATUSES.filter(status => status !== 'todo' && (trackKey !== 'vfx' || status !== 'director_review') && (allowQuickRework || status !== 'rework')
     && (status !== 'approved' || canReviewTrack(trackKey))).map(status =>
     `<button ${cell.status === status ? `aria-current="true" ${status === 'rework' ? '' : 'disabled'}` : ''} onclick="setQuickStatus(${inlineArg(shotId)},${inlineArg(stageKey)},${inlineArg(trackKey)},${inlineArg(status)},${inlineArg(episode)},event)" style="width:100%;text-align:left;border:none;background:transparent;">${getStatusMeta(status, stageKey).label}</button>`
   ).join('');
-  menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - 140)) + 'px';
-  menu.style.top = Math.max(0, Math.min(event.clientY + 6, window.innerHeight - 260)) + 'px';
-  menu.classList.remove('hidden');
+  appendResetActions(menu, trackKey, [{ uid: shot.uid, stage: stageKey }], cell.status);
+  showReviewMenu(event, menu);
 };
 window.setQuickStatus = (shotId, stageKey, trackKey, nextStatus, episode = getActiveEpisode(), event) => {
   if (!isAdmin() || !QUICK_STATUSES.includes(nextStatus)) return;
   const shot = findShot(shotId, episode);
   const cell = shot && getCell(shot, stageKey, trackKey);
   if (!cell || (nextStatus === 'approved' && !canReviewTrack(trackKey))) return;
+  if (nextStatus === 'todo') {
+    batchMenu.classList.add('hidden');
+    if (!canBatchField(trackKey)) return;
+    return writeReview(`/api/reviews/${trackKey}-status`, {
+      targets: [{ uid: shot.uid, stage: stageKey }], status: nextStatus
+    });
+  }
   if (trackKey === 'vfx' && (nextStatus === 'director_review' || getActiveVfxStage(shot) !== stageKey)) return;
   if (trackKey === 'vfx' && nextStatus === 'approved') {
     document.getElementById('makerPickerMenu')?.classList.add('hidden');

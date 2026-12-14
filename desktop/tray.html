@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+* { box-sizing:border-box }
+body { margin:0; height:100vh; display:flex; flex-direction:column; background:#172134; color:#eef4ff; font:14px "Microsoft YaHei",sans-serif }
+header,footer { display:flex; align-items:center; justify-content:space-between; flex:none; padding:0 16px; height:47px }
+header { border-bottom:1px solid #32415a }
+footer { border-top:1px solid #32415a }
+main { overflow:auto; flex:1; scrollbar-width:thin }
+button { font:inherit; color:inherit; border:none; background:none; cursor:pointer; padding:0 }
+main button { display:block; width:100%; height:68px; padding:10px 16px; text-align:left }
+main button:hover { background:#283954 }
+strong,small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+time,small,#ignore { color:#afbed4; font-size:12px }
+time { float:right; margin-left:8px }
+small { margin-top:5px }
+span,#all { color:#81bdff }
+footer button:hover { text-decoration:underline }
+</style>
+<header><b>待办消息</b><span></span></header>
+<main></main>
+<footer><button id="ignore">忽略全部</button><button id="all">查看全部待办 →</button></footer>
