@@ -23,7 +23,7 @@ function loadOrCreateConfig() {
     serverUrl: 'http://192.168.20.143:3456',
     port: 3456,
     autoCheckUpdate: true,
-    githubRepo: 'daily233/reel-sync-releases',
+    githubRepo: updateRepo(),
     githubToken: ''
   };
   const exeDir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');

@@ -1,10 +1,10 @@
 const MIRRORS = ['https://ghfast.top', 'https://gh-proxy.com'];
-const PUBLIC_REPO = 'daily233/reel-sync-releases';
+const PUBLIC_REPO = 'daily233/reel-sync';
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
 
 function updateRepo(config) {
   const repo = config?.githubRepo;
-  return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) && repo !== 'daily233/reel-sync' ? repo : PUBLIC_REPO;
+  return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) && repo.toLowerCase() !== PUBLIC_REPO + '-releases' ? repo : PUBLIC_REPO;
 }
 
 function sources(url, allowMirrors) {

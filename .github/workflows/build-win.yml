@@ -38,7 +38,7 @@ jobs:
           if ($installers.Count -eq 0) { throw 'No Windows installers were built' }
           $installers | Copy-Item -Destination release_out/
 
-      - name: Publish Release to private repo (daily233/reel-sync)
+      - name: Publish Release (daily233/reel-sync)
         uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
@@ -48,20 +48,5 @@ jobs:
             ### ReelSync v${{ steps.pkg.outputs.version }}（统一单端版）
             - 全员统一安装一个软件：`ReelSync Setup ${{ steps.pkg.outputs.version }}.exe`（安装版）或 `ReelSync ${{ steps.pkg.outputs.version }}.exe`（绿色版）
             - 自动连接局域网在线主机；仅超级管理员或已授权的第二管理员在主控离线时可认证启动主机。
-          files: |
-            release_out/*.exe
-
-      - name: Mirror Release to public repo (daily233/reel-sync-releases)
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: daily233/reel-sync-releases
-          token: ${{ secrets.RELEASE_TOKEN }}
-          fail_on_unmatched_files: true
-          tag_name: v${{ steps.pkg.outputs.version }}
-          name: ReelSync v${{ steps.pkg.outputs.version }} (Windows 统一版)
-          body: |
-            ### ReelSync v${{ steps.pkg.outputs.version }} 公开下载（统一单端版）
-            - `ReelSync Setup ${{ steps.pkg.outputs.version }}.exe`（推荐，支持软件内静默自动更新）
-            - `ReelSync ${{ steps.pkg.outputs.version }}.exe`（免安装绿色版）
           files: |
             release_out/*.exe
