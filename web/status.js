@@ -181,6 +181,8 @@
 
   function canSubmitMedia(user, shot, stage, track) {
     if (!user || !shot || user.status === 'pending') return false;
+    if (track === 'image' && stage === 'draft' && shot.precheck?.status === 'rework'
+        && awaitingPrecheck(shot)) return false;
     if (isLeaderOrAdmin(user)) return true;
     if (!user.name || getAssignee(shot, track) !== user.name) return false;
     if (track === 'vfx') {
@@ -198,7 +200,20 @@
       && getStatusMeta(shot.stages[stage][track].status).queue === 'production';
   }
 
-  const api = { isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
+  function awaitingPrecheck(shot) {
+    const cell = shot?.stages?.draft?.image;
+    return Boolean(cell && getAssignee(shot, 'image') && cell.status === 'todo'
+      && !cell.version && !cell.files?.length && !cell.history?.length
+      && !hasReviewStageStarted(shot, 'screening') && shot.precheck?.status !== 'started');
+  }
+
+  function canPrecheck(user, shot) {
+    return awaitingPrecheck(shot) && user?.status !== 'pending' && Boolean(
+      user?.perms?.all || user?.perms?.manage || user?.perms?.imgReview ||
+      (user?.perms?.imgMake && user.name === getAssignee(shot, 'image')));
+  }
+
+  const api = { awaitingPrecheck, canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, statuses, statusCode, getStatusMeta, normalizeShotStatuses, historyStatusText, historyActionLabel, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, newReviewId, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ReelStatus = api;
 })();

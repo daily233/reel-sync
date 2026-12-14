@@ -54,6 +54,52 @@ async function test(browser) {
     await page.click('#btnConfirmLogin');
     const id = user.name;
     const post = (route, data) => page.request.post(url + '/api/' + route, { data });
+    await page.waitForSelector('#masterTableBody td[data-col="id"]');
+    if (id === 'image' || id === 'video') {
+      const uid = 'video'; // video owns the shot but lacks imgMake
+      for (const status of ['started', 'rework']) {
+        assert.equal((await post('precheck', { uid, status, baseRev: (await state())._rev })).status(), 403);
+      }
+      assert.equal((await post('comment-image?precheck=' + uid, {})).status(), 403);
+    }
+    if (id === 'image') {
+      await page.locator('td.review-cell[data-shot="image"]').getByText(/制作前拍屏检查/).click();
+      await page.click('#precheckRework');
+      await page.fill('#quickReworkNote', '拍屏穿帮');
+      const png = await page.locator('#quickReworkNote').screenshot();
+      await page.setInputFiles('#quickReworkFiles', { name: 'ly.png', mimeType: 'image/png', buffer: png });
+      const sent = page.waitForResponse(r => r.url().endsWith('/api/precheck'));
+      await page.click('#quickReworkSubmit');
+      assert.equal((await sent).status(), 200);
+      await page.waitForSelector('#precheckPanel .thumb-img');
+      const checked = (await state()).shots[0];
+      assert.equal(checked.assignmentHistory?.length || 0, 0);
+      assert.equal(checked.precheck.history[0].images.length, 1);
+      const blocked = await page.request.post(url + '/api/upload', { multipart: {
+        shotId: 'image', trackKey: 'image', stageKey: 'draft', episode: 'EP401',
+        files: { name: 'early.png', mimeType: 'image/png', buffer: png }
+      } });
+      assert.equal(blocked.status(), 403);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('td.review-cell[data-shot="image"] .thumb-img');
+      await page.selectOption('#exportScope', 'precheck');
+      const download = page.waitForEvent('download');
+      await page.click('#exportExcel');
+      const book = new (require('exceljs').Workbook)();
+      await book.xlsx.readFile(await (await download).path());
+      const sheet = book.worksheets[0];
+      assert.equal(sheet.rowCount, 2);
+      assert.deepEqual(sheet.getRow(2).values.slice(1), ['EP401', 'image', 'image', '拍屏有问题 · 返修', '拍屏穿帮']);
+      const [picture] = sheet.getImages();
+      assert.equal(picture.range.tl.nativeRow, 1);
+      assert.equal(picture.range.tl.nativeCol, 5);
+      assert.equal(book.getImage(picture.imageId).buffer.subarray(1, 4).toString(), 'PNG');
+      await page.locator('td.review-cell[data-shot="image"]').getByText(/制作前拍屏检查/).click();
+      await page.click('#startProduction');
+      await page.getByText(/制作前拍屏检查 · 已开始制作/).first().waitFor();
+      assert.equal((await state()).shots[0].stages.draft.image.status, 'todo');
+      await page.keyboard.press('Escape');
+    }
     const before = await state();
     const baseRev = before._rev;
     const approval = { baseRev, targets: [{ uid: 'image', stage: 'draft' }], status: 'approved' };
@@ -178,6 +224,46 @@ async function test(browser) {
         await Promise.all(Object.values(observers).map(observer => observer.close()));
       } else {
         await page.locator('#btnViewManage').dispatchEvent('click');
+        const row = name => page.locator(`#memberListWrap tr:has(input[value="${name}"])`);
+        const self = row('admin');
+        const member = row('image');
+        const change = async action => {
+          const response = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
+          await action();
+          assert.equal((await response).status(), 200);
+          await page.waitForFunction(() => !writeQueue);
+        };
+        const checked = row => row.locator('[data-perm]:checked').evaluateAll(inputs => inputs.map(i => i.dataset.perm));
+        assert.equal(await self.locator('select').inputValue(), '管理员');
+        await self.locator('[data-perm="manage"]').click();
+        assert(await self.locator('[data-perm="manage"]').isChecked());
+        const unsafe = await state();
+        unsafe.users.find(u => u.id === 'u_admin').perms = { imgReview: true };
+        assert.equal((await post('state', { nextState: unsafe, baseRev: unsafe._rev })).status(), 403);
+
+        for (const [label, keys] of [
+          ['氛围帧组长', ['imgMake', 'imgReview']],
+          ['视频组长 / 混制组长', ['vidMake', 'vidReview']],
+          ['视频/特效组员', ['vidMake']],
+          ['氛围帧组员', ['imgMake']]
+        ]) {
+          await change(() => member.locator('select').selectOption({ label }));
+          assert.deepEqual(await checked(member), keys);
+          const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'reelsync.json'))).users.find(u => u.id === 'image').perms;
+          assert.deepEqual(Object.keys(persisted).filter(k => persisted[k]), keys);
+          assert.equal(await member.locator('select').inputValue(), label);
+        }
+        await change(() => member.locator('[data-perm="vidMake"]').check());
+        assert.equal(await member.locator('select').inputValue(), '自定义');
+        await change(() => member.locator('[data-perm="vidMake"]').uncheck());
+        assert.equal(await member.locator('select').inputValue(), '氛围帧组员');
+        await change(() => self.locator('[data-perm="vidReview"]').uncheck());
+        assert.deepEqual(await checked(self), ['imgMake', 'imgReview', 'vidMake', 'manage']);
+        assert.equal(await self.locator('select').inputValue(), '自定义');
+        assert.equal((await state()).users.find(u => u.id === 'u_admin').perms.vidReview, false);
+        await change(() => self.locator('[data-perm="vidReview"]').check());
+        assert.equal(await self.locator('select').inputValue(), '管理员');
+        assert.equal((await state()).users.find(u => u.id === 'u_admin').perms.all, true);
         const name = page.locator('input[value="vfx"][onchange*="editUserField"]');
         await name.fill('vfx-renamed');
         const save = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
@@ -199,6 +285,29 @@ async function test(browser) {
         before.shots[0].id = 'renamed';
         assert.equal((await post('state', { nextState: before, baseRev: before._rev })).status(), 200);
         assert.equal((await state()).shots[0].id, 'renamed');
+        await change(() => member.locator('[data-perm="manage"]').check());
+        const manager = await browser.newContext();
+        try {
+          const login = await manager.request.post(url + '/api/login', { data: users[0] });
+          assert.equal(login.status(), 200);
+          const forged = await state();
+          const account = forged.users.find(u => u.id === 'image');
+          account.canRestoreAll = true;
+          account.perms.all = true;
+          const escalation = await manager.request.post(url + '/api/state', {
+            data: { nextState: forged, baseRev: forged._rev }
+          });
+          assert.equal(escalation.status(), 403);
+        } finally {
+          await manager.close();
+        }
+        await change(() => member.locator('select').selectOption({ label: '管理员' }));
+        assert.deepEqual(await checked(member), ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage']);
+        await change(() => self.locator('select').selectOption({ label: '氛围帧组员' }));
+        const demoted = (await state()).users.find(u => u.id === 'u_admin');
+        assert.equal(demoted.perms.manage, false);
+        assert.equal(demoted.perms.imgMake, true);
+        assert.equal(demoted.canRestoreAll, undefined);
       }
       await page.close();
       continue;

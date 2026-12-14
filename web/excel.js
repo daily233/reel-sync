@@ -173,3 +173,66 @@
     }, true);
   }
 })();
+
+async function exportEpisode(episode, shots, issuesOnly) {
+  if (!window.ExcelJS) {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/exceljs.js';
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('无法加载 Excel 组件'));
+      document.head.append(script);
+    });
+  }
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet('氛围帧拍屏检查', { views: [{ state: 'frozen', ySplit: 1 }] });
+  sheet.addRow(['分集', '镜头号', '氛围帧制作人', '拍屏检查状态', '意见正文', '截图']);
+  sheet.getRow(1).font = { bold: true };
+  [16, 26, 20, 26, 55, 44].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
+  for (const shot of shots) {
+    if (issuesOnly && shot.precheck?.status !== 'rework') continue;
+    const issues = shot.precheck?.history.filter(entry => entry.status === 'rework') || [];
+    for (const issue of issues.length ? issues : [{}]) {
+      for (const url of issue.images?.length ? issue.images : [null]) {
+        const row = sheet.addRow([episode, shot.id, getAssignee(shot, 'image'), precheckLabel(shot) || '—', issue.comment || '']);
+        row.alignment = { wrapText: true, vertical: 'middle' };
+        if (!url) continue;
+        row.height = 138;
+        const image = new Image();
+        image.src = url;
+        try {
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+          const id = book.addImage({ base64: canvas.toDataURL(), extension: 'png' });
+          const fit = Math.min(280 / image.width, 176 / image.height);
+          sheet.addImage(id, { tl: { col: 5, row: row.number - 1 },
+            ext: { width: image.width * fit, height: image.height * fit }, editAs: 'oneCell' });
+        } catch {
+          row.getCell(6).value = { text: '截图无法嵌入，点击查看原图', hyperlink: image.src };
+        }
+      }
+    }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([await book.xlsx.writeBuffer()], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  }));
+  link.download = episode + (issuesOnly ? '-拍屏检查返修' : '-全部镜头') + '.xlsx';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+document.getElementById('exportExcel').onclick = async function () {
+  this.disabled = true;
+  try {
+    await exportEpisode(getActiveEpisode(), getEpShots(), document.getElementById('exportScope').value === 'precheck');
+  } catch (error) {
+    showToast('导出失败', error.message);
+  } finally {
+    this.disabled = false;
+  }
+};

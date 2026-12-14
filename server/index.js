@@ -1,4 +1,4 @@
-const { isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
+const { canPrecheck, isLeaderOrAdmin, canSubmitMedia, getAssignee, assigneeLabel, trackLabels, getStatusMeta, normalizeShotStatuses, syncStageReviews, videoReviewStatuses, reviewRoleRank, canEditReview, historyStatusText, reviewStages, defaultReworkComment, isReviewStageApproved, getActiveVfxStage, hasStoredReviewStage, hasReviewStageStarted, prepareReviewStage } = require('../web/status');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -419,6 +419,7 @@ function buildArchiveDir(shot, stageKey, trackKey, episode) {
 // ==================== 4. Express + WebSocket 服务 ====================
 const app = express();
 app.use(express.json({ limit: '50mb' }));
+app.get('/exceljs.js', (_req, res) => res.sendFile(require.resolve('exceljs/dist/exceljs.min.js')));
 app.get("/sheetjs.js", (_req, res) => res.sendFile(path.join(path.dirname(require.resolve("@e965/xlsx")), "dist", "xlsx.full.min.js")));
 app.use(express.static(path.join(__dirname, '..', 'web'), {
   etag: false,
@@ -535,6 +536,8 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
   if (!canManage) {
     nextState.users = db.users;
   } else {
+    // Only the server can grant restoration after a full admin adjusts their own business permissions.
+    for (const user of nextState.users) delete user.canRestoreAll;
     const usersById = new Map(nextState.users.map(user => [user.id, user]));
     if (usersById.size !== nextState.users.length) {
       return res.status(400).json({ ok: false, error: '存在重复成员' });
@@ -548,18 +551,27 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
         renamedMembers.set(oldUser.name, incoming.name);
       }
       if (incoming) incoming.password ??= oldUser.password;
-      if (isDeepStrictEqual(incoming, oldUser)) continue;
       const self = oldUser.id === actorUser.id;
-      const selfProfile = self && incoming && isDeepStrictEqual(incoming.perms, oldUser.perms)
-        && incoming.status === oldUser.status;
-      if (!selfProfile && (!incoming && self || reviewRoleRank(actorUser) <= reviewRoleRank(oldUser)
-        || (incoming && reviewRoleRank(actorUser) <= reviewRoleRank(incoming)))) {
+      if (incoming?.perms?.manage && !incoming.perms.all && incoming.status === oldUser.status
+        && (self ? isAll || oldUser.canRestoreAll : oldUser.canRestoreAll && isDeepStrictEqual(incoming.perms, oldUser.perms))) {
+        incoming.canRestoreAll = true;
+      }
+      if (isDeepStrictEqual(incoming, oldUser)) continue;
+      const rank = reviewRoleRank(actorUser);
+      // Only a full administrator may promote a lower-ranked member to full access.
+      const allowed = self
+        ? incoming && incoming.status === oldUser.status && (reviewRoleRank(incoming) <= rank || oldUser.canRestoreAll)
+        : rank > reviewRoleRank(oldUser) && (!incoming || isAll || rank > reviewRoleRank(incoming));
+      if (!allowed) {
         return res.status(403).json({ ok: false, error: '无权管理该成员或授予相应权限' });
       }
     }
     if (nextState.users.some(user => !db.users.some(old => old.id === user.id)
       && reviewRoleRank(user) >= reviewRoleRank(actorUser))) {
       return res.status(403).json({ ok: false, error: '无权授予相应权限' });
+    }
+    if (!nextState.users.some(user => user.status !== 'pending' && reviewRoleRank(user) > 0)) {
+      return res.status(403).json({ ok: false, error: '至少保留 1 名管理员' });
     }
     if (new Set(nextState.users.map(user => user.phone)).size !== nextState.users.length) {
       return res.status(400).json({ ok: false, error: '手机号已存在' });
@@ -573,6 +585,8 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
     const previous = previousByUid.get(shot.uid) || oldMap.get(shotKey(shot));
     if (previous === shot) continue;
     shot.uid = previous?.uid || randomUUID();
+    if (previous?.precheck) shot.precheck = previous.precheck;
+    else delete shot.precheck;
     for (const flag of ['screeningForced', 'directorForced', 'finalized']) {
       if (previous?.[flag] === true) shot[flag] = true;
       else delete shot[flag];
@@ -715,6 +729,29 @@ function appendReviewStatus(cell, actor, status, action, comment, images = []) {
   cell.status = status;
   return entry;
 }
+
+function requirePrecheck(req, res, next) {
+  const uid = req.path === '/api/comment-image' ? req.query.precheck : req.body?.uid;
+  const shot = db.shots.find(item => item.uid === uid);
+  if (!canPrecheck(req.reelUser, shot)) return res.status(403).json({ ok: false, error: '无权执行该镜头的拍屏检查' });
+  req.checkedShot = shot;
+  next();
+}
+
+app.post('/api/precheck', requireUser, requirePrecheck, checkReviewRevision, (req, res) => {
+  const { status, comment = '', images = [] } = req.body;
+  if (!['started', 'rework'].includes(status) || typeof comment !== 'string'
+      || !Array.isArray(images) || images.some(url => !commentImageName(url))
+      || (status === 'started' && (comment || images.length))) {
+    return res.status(400).json({ ok: false, error: '拍屏检查状态、意见或截图无效' });
+  }
+  const previous = req.checkedShot;
+  const entry = { status, user: req.reelUser.name, time: nowTimeBJ(), comment: comment.trim(), images };
+  const precheck = { status, history: [...(previous.precheck?.history || []), entry] };
+  const shot = { ...previous, precheck };
+  commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, req.reelUser);
+  res.json({ ok: true, state: publicState() });
+});
 
 app.post('/api/reviews/vfx-approve', requireUser, requireLeader, checkReviewRevision, (req, res) => {
   const actor = req.reelUser;
@@ -1247,6 +1284,9 @@ function commentImageRoots() {
 }
 
 function* commentImageLists(shot) {
+  for (const entry of shot.precheck?.history || []) {
+    if (Array.isArray(entry.images)) yield [entry, 'images'];
+  }
   for (const [stage, track] of reviewCells) {
     const cell = reviewCell(shot, stage, track);
     if (Array.isArray(cell?.latestImages)) yield [cell, 'latestImages'];
@@ -1329,7 +1369,10 @@ function startCommentImageCleanup() {
 
 // 上传审核评论参考图
 const uploadComment = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 4 } });
-app.post('/api/comment-image', requireUser, requireLeader, uploadComment.single('file'), (req, res) => {
+app.post('/api/comment-image', requireUser,
+  (req, res, next) => req.query.precheck !== undefined
+    ? requirePrecheck(req, res, next) : requireLeader(req, res, next),
+  uploadComment.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ ok: false, error: '请选择参考图' });
   const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
   if (!IMAGE_EXT.test(ext)) return res.status(400).json({ ok: false, error: '不支持的参考图类型' });

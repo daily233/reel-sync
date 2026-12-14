@@ -117,6 +117,11 @@
             <button id="btnManualAddShot" class="btn-primary" style="height:30px;padding:0 12px;">+ 新建</button>
             <button id="importExcel">导入表格</button><input hidden type="file" id="excelFile" accept=".xls,.xlsx">
           </div>
+          <select id="exportScope" aria-label="导出范围">
+            <option value="episode">本集全部镜头</option>
+            <option value="precheck">仅导出氛围帧制作前（拍屏检查）环节</option>
+          </select>
+          <button id="exportExcel">导出表格</button>
           <button id="btnOpenAdvanceStage" type="button" style="height:30px;padding:0 12px;">一键审片</button>
         </div>
         <button id="btnSyncLyEpisode" type="button" class="btn-primary" style="margin-left:auto;height:30px;"><svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 一键同步本集 LY 拍屏</button>
@@ -206,6 +211,7 @@
               <th>姓名</th>
               <th>手机号（登录账号）</th>
               <th>密码</th>
+              <th>权限预设 / 角色</th>
               <th style="text-align:center;color:#fbbf24;">👑 总权限</th>
               <th style="text-align:center;color:#60a5fa;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 图片制作</th>
               <th style="text-align:center;color:#60a5fa;"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> 氛围帧组长（审核）</th>
@@ -264,6 +270,7 @@
         <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;"><svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg> 保留问题清单（延后至审片/导审解决）</div>
         <div id="dwDeferredList" style="display:flex;flex-direction:column;gap:4px;"></div>
       </div>
+      <div id="precheckPanel"></div>
       <!-- 版本对比双屏区（图片：左旧右新 + 按住看旧版；视频：同步播放 + 以此处对齐） -->
       <div id="verComparePane" class="hidden card" style="background:var(--bg);display:flex;flex-direction:column;gap:8px;"></div>
       <div id="visualGrid" class="grid-1" style="display:grid;gap:10px;">

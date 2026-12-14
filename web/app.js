@@ -65,7 +65,7 @@ function scheduleReconnect() {
 }
 
 const sessionEndpoints = new Set([
-  '/api/paths/scan-episodes', '/api/ly/sync', '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/vfx-approve', '/api/reviews/vfx-status', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
+  '/api/precheck', '/api/paths/scan-episodes', '/api/ly/sync', '/api/session', '/api/state', '/api/episodes/archive', '/api/upload', '/api/comment-image', '/api/reviews/vfx-approve', '/api/reviews/vfx-status', '/api/reviews/video-status', '/api/reviews/image-status', '/api/reviews/comment', '/api/reviews/advance-stage'
 ]);
 let sessionGeneration = 0;
 let automaticLogin = null;
@@ -122,7 +122,7 @@ function recoverSession(generation, userId) {
 }
 
 async function fetchJSON(url, options) {
-  const protectedRequest = sessionEndpoints.has(url) && (url !== '/api/state' || options?.method === 'POST');
+  const protectedRequest = sessionEndpoints.has(url.split('?')[0]) && (url !== '/api/state' || options?.method === 'POST');
   let generation = sessionGeneration;
   let userId = currentUserId;
   let response = await fetch(url, options);
@@ -170,8 +170,9 @@ function acceptState(state) {
   renderAll();
 }
 
-function pushState(notify = null) {
+function pushState(notify = null, applyChange = null) {
   if (!db || !isAdmin()) return Promise.resolve(false);
+  applyChange?.();
   writeQueue ??= { rev: db._rev || 0, tail: Promise.resolve(), count: 0, failed: false };
   const queue = writeQueue;
   const nextState = structuredClone(db);
@@ -394,10 +395,10 @@ function recordReviewStatus(shot, stageKey, trackKey, status, details) {
   return recordStatusChange(cell, status, details);
 }
 
-async function uploadCommentImage(file) {
+async function uploadCommentImage(file, precheckUid) {
   const body = new FormData();
   body.append('file', file);
-  const result = await fetchJSON('/api/comment-image', { method: 'POST', body, signal: AbortSignal.timeout(30000) });
+  const result = await fetchJSON('/api/comment-image' + (precheckUid ? '?precheck=' + encodeURIComponent(precheckUid) : ''), { method: 'POST', body, signal: AbortSignal.timeout(30000) });
   if (!result.ok || typeof result.url !== 'string') throw new Error('参考图上传失败');
   return result.url;
 }
@@ -676,7 +677,7 @@ function renderMasterTable() {
       <td data-batch-field="imgAssignee" data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">
         <div style="min-height:22px;">${escapeHtml(getAssignee(shot, 'image'))}</div>
       </td>
-      <td class="review-cell" ${!handedOff && ak !== 'done' ? 'data-batch-field="image"' : ''} data-shot="${escapeHtml(shot.id)}">${renderSub('image')}</td>
+      <td class="review-cell" ${!handedOff && ak !== 'done' ? 'data-batch-field="image"' : ''} data-shot="${escapeHtml(shot.id)}">${renderPrecheck(shot)}${renderSub('image')}</td>
       <td data-batch-field="${makerField}" data-col="${makerField}" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,${inlineArg(makerField)},${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},${inlineArg(makerField)})" onmouseenter="onCellMouseEnter(${inlineArg(makerField)},${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected(makerField, shot.id) ? 'cell-selected' : ''}">${vidMakerCell}</td>
       <td class="review-cell" ${vfxInProg ? 'data-batch-field="vfx"' : (!handedOff && ak !== 'done' && videoAssignable ? 'data-batch-field="video"' : '')} data-shot="${escapeHtml(shot.id)}">${imageRevisionNotice}${vidReviewCell}</td>
     </tr>`;
@@ -987,6 +988,28 @@ window.closeDrawer = () => {
 };
 document.getElementById('btnToggleCompare').onclick = () => { compareMode = !compareMode; renderDrawer(); };
 
+function precheckLabel(shot) {
+  if (shot.precheck?.status === 'rework') return '拍屏有问题 · 返修';
+  if (shot.precheck?.status === 'started') return '已开始制作';
+  return ReelStatus.awaitingPrecheck(shot) ? '待检查' : '';
+}
+
+function renderPrecheck(shot, detail = false) {
+  const label = precheckLabel(shot);
+  if (!label) return '';
+  const history = shot.precheck?.history || [];
+  const entries = detail ? history : history.slice(-1);
+  const color = shot.precheck?.status === 'rework' ? 'b-red' : shot.precheck ? 'b-green' : 'b-amber';
+  const actions = detail && ReelStatus.canPrecheck(getCurrentUser(), shot)
+    ? '<button class="btn-primary" id="startProduction">开始制作</button> <button class="btn-danger" id="precheckRework">返修 / 拍屏有问题</button>' : '';
+  return `<div class="sub-card status-frame ${color}" ${detail ? '' : `onclick="openLyDrawer(${inlineArg(shot.id)})"`}>
+    <span class="badge ${color}">制作前拍屏检查 · ${label}</span>
+    ${entries.map(entry => `<div class="comment-box">
+      ${detail ? `<small>${escapeHtml(entry.time)} · ${escapeHtml(entry.user)} · ${entry.status === 'rework' ? '返修' : '开始制作'}</small><br>` : ''}
+      ${escapeHtml(entry.comment)}${renderThumbStrip(entry.images)}</div>`).join('')}
+    ${actions}</div>`;
+}
+
 function renderDrawer() {
   if (!selectedTask || !db) return;
   const shot = getSelectedShot();
@@ -1015,6 +1038,15 @@ function renderDrawer() {
     defBox.classList.remove('hidden');
     document.getElementById('dwDeferredList').innerHTML = shot.deferredIssues.map(d => `<div style="display:flex;justify-content:space-between;gap:8px;${d.resolved ? 'opacity:0.5;text-decoration:line-through;' : ''}"><span><b>[留待${d.targetStage === 'screening' ? '审片' : '导审'}]</b> ${escapeHtml(d.from)}：${escapeHtml(d.text)}</span>${isAdmin() ? `<button onclick="toggleDeferred(${inlineArg(shot.id)},${Number(d.id)})">${d.resolved ? '已解决' : '标记解决'}</button>` : ''}</div>`).join('');
   } else defBox.classList.add('hidden');
+
+  const checkPanel = document.getElementById('precheckPanel');
+  checkPanel.innerHTML = drawerMode === 'ly' || trackKey === 'image' ? renderPrecheck(shot, true) : '';
+  if (checkPanel.querySelector('#startProduction')) {
+    checkPanel.querySelector('#startProduction').onclick = () => writeReview('/api/precheck', { uid: shot.uid, status: 'started' });
+    checkPanel.querySelector('#precheckRework').onclick = event => openQuickRework(event, [{
+      precheck: true, shotId: shot.id, episode: selectedTask.episode, uid: shot.uid
+    }]);
+  }
 
   // LY 拍屏返修流转决策
   const lyBox = document.getElementById('lyFixFlowBox');
@@ -1937,12 +1969,24 @@ function maskPhone(p) {
   return s.length >= 7 ? `${s.slice(0, 3)}****${s.slice(-4)}` : '****';
 }
 
+const permKeys = ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage'];
+const permissionPresets = [
+  ['氛围帧组长', ['imgMake', 'imgReview']],
+  ['氛围帧组员', ['imgMake']],
+  ['视频组长 / 混制组长', ['vidMake', 'vidReview']],
+  ['视频/特效组员', ['vidMake']],
+  ['管理员', permKeys]
+];
+function effectivePerms(user) {
+  return Object.fromEntries(permKeys.map(key => [key, Boolean(user.perms?.all || user.perms?.[key])]));
+}
+
 function renderManage() {
   const admin = isAdmin();
   const localInp = document.getElementById('cfgLocalImageDir');
   if (localInp) localInp.value = localStorage.getItem('reelsync_local_img_dir') || '';
   document.getElementById('sharedDirCard')?.classList.toggle('hidden', !admin);
-  document.getElementById('memberPermCard')?.classList.toggle('hidden', !admin);
+  document.getElementById('memberPermCard')?.classList.toggle('hidden', !hasPerm('manage'));
   if (!admin) return;
 
   document.getElementById('cfgVideoRoot').value = db.config.videoRoot;
@@ -1971,8 +2015,9 @@ function renderManage() {
     `).join('');
   }
 
-  const permKeys = ['all', 'imgMake', 'imgReview', 'vidMake', 'vidReview', 'manage'];
   document.getElementById('memberListWrap').innerHTML = getUsers().filter(u => u.status !== 'pending').map(u => {
+    const perms = effectivePerms(u);
+    const preset = permissionPresets.find(([, keys]) => permKeys.every(key => perms[key] === keys.includes(key)));
     const showPhone = revealedSecrets.has(`p_${u.id}`);
     const showPwd = revealedSecrets.has(`w_${u.id}`);
     return `
@@ -1988,7 +2033,11 @@ function renderManage() {
           ? `<input type="password" placeholder="输入新密码" onchange="editUserField(${inlineArg(u.id)},'password',this.value)" class="mono" style="width:76px;" /> <button onclick="toggleRevealSecret(${inlineArg('w_' + u.id)})" title="隐藏" style="padding:2px 5px;">🙈</button>`
           : `<span class="mono" style="color:var(--muted);cursor:pointer;" onclick="toggleRevealSecret(${inlineArg('w_' + u.id)})" title="设置新密码">••••••</span>`}
       </td>
-      ${permKeys.map(pk => `<td style="text-align:center;"><input type="checkbox" ${u.perms?.[pk] ? 'checked' : ''} onchange="toggleUserPerm(${inlineArg(u.id)},${inlineArg(pk)},this.checked)" /></td>`).join('')}
+      <td><select aria-label="权限预设 / 角色" style="padding:4px 6px;font-size:12px;" onchange="setUserPreset(${inlineArg(u.id)},this.value)">
+        <option disabled ${preset ? '' : 'selected'}>自定义</option>
+        ${permissionPresets.map(([name]) => `<option ${preset?.[0] === name ? 'selected' : ''}>${name}</option>`).join('')}
+      </select></td>
+      ${permKeys.map(pk => `<td style="text-align:center;"><input type="checkbox" data-perm="${pk}" ${perms[pk] ? 'checked' : ''} onchange="toggleUserPerm(${inlineArg(u.id)},${inlineArg(pk)},this.checked)" /></td>`).join('')}
       <td style="text-align:center;white-space:nowrap;">
         <button onclick="removeMember(${inlineArg(u.id)})" style="color:#f87171;">移除</button>
       </td>
@@ -2024,17 +2073,33 @@ window.approveUser = (uid) => {
   u.status = 'approved';
   pushState({ title: '已批准新成员', body: `${u.name}（${u.phone}）已批准加入，现在可以登录！` });
 };
-window.toggleUserPerm = (uid, pk, checked) => {
-  if (!isAdmin()) return;
-  const u = getUsers().find(x => x.id === uid);
-  if (!u) return;
-  if (pk === 'all') {
-    u.perms = { all: checked, imgMake: checked, imgReview: checked, vidMake: checked, vidReview: checked, manage: checked };
+function updateMemberPerms(uid, change) {
+  if (!hasPerm('manage')) return;
+  const user = getUsers().find(u => u.id === uid);
+  if (!user) return;
+  const perms = change(effectivePerms(user));
+  if (!perms.manage && !getUsers().some(u => u !== user && u.status !== 'pending' && ReelStatus.reviewRoleRank(u))) {
+    showToast('无法更改权限', '至少保留 1 名管理员');
   } else {
-    u.perms[pk] = checked;
-    u.perms.all = Boolean(u.perms.imgMake && u.perms.imgReview && u.perms.vidMake && u.perms.vidReview && u.perms.manage);
+    // Check authorization before applying a change that may revoke our own access.
+    pushState(null, () => {
+      if (uid === currentUserId && user.perms?.all && perms.manage && !perms.all) user.canRestoreAll = true;
+      user.perms = perms;
+    });
   }
-  pushState();
+  renderManage();
+}
+window.setUserPreset = (uid, name) => {
+  const preset = permissionPresets.find(([label]) => label === name);
+  if (preset) updateMemberPerms(uid, () => Object.fromEntries(permKeys.map(key => [key, preset[1].includes(key)])));
+};
+window.toggleUserPerm = (uid, pk, checked) => {
+  updateMemberPerms(uid, perms => {
+    if (pk === 'all') return Object.fromEntries(permKeys.map(key => [key, checked]));
+    perms[pk] = checked;
+    perms.all = (hasPerm('all') || (uid === currentUserId && Boolean(getCurrentUser()?.canRestoreAll))) && permKeys.every(key => key === 'all' || perms[key]);
+    return perms;
+  });
 };
 window.removeMember = (uid) => {
   if (!isAdmin()) return;
@@ -2884,7 +2949,7 @@ window.removeLyMark = (shotId, frame) => {
 })();
 
 async function writeReview(path, payload) {
-  if (!isAdmin() || reviewRequest) return null;
+  if ((path !== '/api/precheck' && !isAdmin()) || reviewRequest) return null;
   reviewRequest = true;
   try {
     if (writeQueue && !await writeQueue.tail) return null;
@@ -3250,6 +3315,11 @@ function bindDrawerRework(buttonId, inputId, cell, action) {
 }
 
 function quickReworkTarget(task) {
+  if (task.precheck) {
+    const shot = findShot(task.shotId, task.episode);
+    return shot?.uid === task.uid && ReelStatus.canPrecheck(getCurrentUser(), shot)
+      ? { shot, cell: shot.precheck || {} } : null;
+  }
   const { shot, cell } = reworkTarget(task);
   if (!cell || (task.uid && task.uid !== shot.uid) || !canBatchField(task.trackKey)) return null;
   const editable = task.trackKey === 'vfx' ? getActiveVfxStage(shot) === task.stageKey
@@ -3349,15 +3419,22 @@ quickReworkForm.onsubmit = async event => {
   setQuickReworkSending(draft, true);
   quickReworkError.textContent = '';
   try {
-    currentTargets();
+    const first = currentTargets()[0].task;
+    const precheckUid = first.precheck ? first.uid : null;
     for (const item of draft.images) {
-      if (!item.url) item.url = await uploadCommentImage(item.file);
+      if (!item.url) item.url = await uploadCommentImage(item.file, precheckUid);
     }
     const images = draft.images.map(item => item.url);
-    for (const { shot, cell, task } of currentTargets()) {
-      applyRework(shot, cell, task, { comment, images, action: '返修意见' });
+    const targets = currentTargets();
+    let saved;
+    if (precheckUid) {
+      saved = await writeReview('/api/precheck', { uid: precheckUid, status: 'rework', comment, images });
+    } else {
+      for (const { shot, cell, task } of targets) {
+        applyRework(shot, cell, task, { comment, images, action: '返修意见' });
+      }
+      saved = await pushState();
     }
-    const saved = await pushState();
     if (!saved) throw new Error('返修未保存，请重试');
     setQuickReworkSending(draft, false);
     closeQuickRework();
