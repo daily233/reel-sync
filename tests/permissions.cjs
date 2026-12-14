@@ -109,8 +109,14 @@ async function test(browser) {
     await page.fill('#loginPassword', user.password);
     await page.click('#btnConfirmLogin');
     const id = user.name;
+    const lyPreview = page.locator('td[data-col="id"][data-shot="image"] ~ td .capture-preview');
     const post = (route, data) => page.request.post(url + '/api/' + route, { data });
     await page.waitForSelector('#masterTableBody td[data-col="id"]');
+    if (id === 'lead') {
+      assert(await lyPreview.evaluate(el => el.classList.contains('ly-empty') && Number(getComputedStyle(el).opacity) < 1));
+      assert.match(await lyPreview.innerText(), /无拍屏/);
+      assert(await lyPreview.isEnabled());
+    }
     const current = await (await page.request.get(url + '/api/state')).json();
     checkLimited(await (await page.request.get(url + '/api/info')).json());
     await page.locator('#btnViewManage').dispatchEvent('click');
@@ -151,6 +157,11 @@ async function test(browser) {
       }
     }
     await page.click('#brandHome');
+    if (id === 'lead') {
+      await lyPreview.and(page.locator(':not(.ly-empty)')).waitFor();
+      assert.equal(await lyPreview.evaluate(el => getComputedStyle(el).opacity), '1');
+      assert.doesNotMatch(await lyPreview.innerText(), /无拍屏/);
+    }
     if (id === 'image' || id === 'video') {
       const uid = 'video'; // video owns the shot but lacks imgMake
       assert.equal((await post('precheck', { uid: 'vfx', status: 'reset', baseRev: (await state())._rev })).status(), 403);

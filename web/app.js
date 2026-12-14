@@ -639,6 +639,7 @@ function renderMasterTable() {
     const done = ak === 'done' || handedOff || isStageDone(shot, ak);
     const next = done && ak !== 'done' && getActiveStageKey(shot) === ak && getNextStage(shot, ak);
     const stLabel = STAGES.find(x => x.key === ak).label;
+    const lyEmpty = !shot.ly?.frames?.length;
     const lyCls = shot.ly.animFixState === 'needs_fix' ? 'alert-red' : (shot.ly.animFixState === 'wait_img_reviewer' ? 'alert-amber' : '');
     const lyTag = shot.ly.animFixState === 'needs_fix' ? '<span style="color:#f87171;font-weight:600;">拍屏返修</span>'
       : shot.ly.animFixState === 'wait_img_reviewer' ? '<span style="color:#fbbf24;font-weight:600;">待图审确认</span>' : '';
@@ -705,8 +706,9 @@ function renderMasterTable() {
           : `<div class="stage-waiting">等待${next.label}中</div>`) : ''}
         ${noteHtml}
       </td>
-      <td><button type="button" class="sub-card capture-preview ${lyCls}" onclick="openLyDrawer(${inlineArg(shot.id)})" aria-label="播放拍屏 ${escapeHtml(shortShotId)}">
+      <td><button type="button" class="sub-card capture-preview ${lyCls}${lyEmpty ? ' ly-empty' : ''}" onclick="openLyDrawer(${inlineArg(shot.id)})" aria-label="播放拍屏 ${escapeHtml(shortShotId)}${lyEmpty ? '，无拍屏' : ''}">
         <span class="capture-preview-name"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m10 8.5 5 3.5-5 3.5Z"/></svg><span class="mono">${escapeHtml(shortShotId)}</span></span>
+        ${lyEmpty ? '<span>无拍屏</span>' : ''}
         ${lyTag}
       </button></td>
       <td data-batch-field="imgAssignee" data-col="imgAssignee" data-shot="${escapeHtml(shot.id)}" onmousedown="onCellMouseDown(event,'imgAssignee',${inlineArg(shot.id)})" ondblclick="openMakerPicker(event,${inlineArg(shot.id)},'imgAssignee')" onmouseenter="onCellMouseEnter('imgAssignee',${inlineArg(shot.id)})" class="col-maker cursor-cell ${isCellSelected('imgAssignee', shot.id) ? 'cell-selected' : ''}">

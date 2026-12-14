@@ -133,6 +133,9 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
 .capture-preview { display: grid; gap: 4px; width: 100%; text-align: left; }
 .capture-preview-name { display: flex; align-items: center; gap: 6px; }
 .capture-preview-name .ico { flex: none; width: 18px; height: 18px; color: #93c5fd; }
+.capture-preview.ly-empty { color: var(--muted); opacity: 0.8; }
+.capture-preview.ly-empty .ico { color: currentColor; }
+.capture-preview.ly-empty:is(:hover, :focus-visible) { opacity: 1; }
 .sub-card.alert-red { border-color: var(--error); background: rgba(239,68,68,0.08); }
 .sub-card.alert-amber { border-color: var(--warning); background: rgba(245,158,11,0.08); }
 .review-preview-toggle { padding: 1px 5px; font-size: 11px; }
