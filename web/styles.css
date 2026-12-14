@@ -276,3 +276,29 @@ html.drawer-open .table-wrap { overflow: hidden; }
 #lyFullscreenDialog #btnLyFullscreen { display: none; }
 #btnCloseLyFullscreen { position: absolute; top: 8px; right: 8px; z-index: 1; }
 #btnLyDragFrame { cursor: grab; font-size: 11px; padding: 2px 6px; }
+
+.excel-hover::after {
+  content: '释放以导入表格并自动创建本集镜头';
+  position: absolute; inset: 0; z-index: 100; pointer-events: none;
+  display: grid; place-items: center; background: #101b30ee;
+  border: 2px dashed #60a5fa; color: #bfdbfe; font: bold 17px system-ui;
+}
+#excelPreview {
+  width: min(760px, 92vw); padding: 20px; border-radius: 14px;
+  background: #111827; color: #e2e8f0; border: 1px solid #36445b;
+  color-scheme: dark;
+}
+#excelPreview::backdrop { background: #030712bb; }
+#excelPreview header, #excelPreview footer, #excelPreview section {
+  display: flex; align-items: center; gap: 10px; margin: 10px 0;
+}
+#excelPreview b, #excelPreview output { margin-right: auto; }
+#excelPreview label { flex: 1; min-width: 0; }
+#excelPreview select { width: 100%; margin-top: 5px; }
+#excelPreview article { overflow: auto; max-height: 45vh; }
+#excelPreview article div {
+  display: grid; grid-template-columns: 30% 1fr 120px; gap: 10px;
+  padding: 9px; border-bottom: 1px solid #293549; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+#excelPreview article span:last-child { color: #93c5fd; }
+.excel-hover { position: relative; min-height: 110px; }

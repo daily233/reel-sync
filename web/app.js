@@ -2142,6 +2142,17 @@ document.getElementById('btnSaveLocalDir')?.addEventListener('click', () => {
   localStorage.setItem('reelsync_local_img_dir', dir);
   showToast('本地目录已保存', dir ? `上传图片时将自动备份到：${dir}` : '已关闭本地图片备份');
 });
+function createEpisodeShot(id, episode, note = '') {
+  return {
+    id, episode, note, hasVfx: false,
+    imgAssignee: '',
+    vfxAssignee: null,
+    vidAssignee: '',
+    ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' },
+    vfx: createEmptyVfx(), stages: createEmptyStages()
+  };
+}
+
 function manualAddShot() {
   if (!isAdmin()) return;
   const inp = document.getElementById('manualShotId');
@@ -2151,14 +2162,7 @@ function manualAddShot() {
   const mId = rawId.match(/^(\d+)([a-zA-Z]*)$/); const id = mId ? `${pfx ? pfx + '_' : ''}${getActiveEpisode()}_SC${mId[1].padStart(3, '0')}${mId[2]}` : rawId;
   if (!id) return showToast('请输入镜头号', '例如 SC01_001');
   if (getEpShots().some(s => s.id === id)) return showToast('镜头已存在', `${getActiveEpisode()} 中已有 ${id}`);
-  db.shots.push({
-    id, episode: getActiveEpisode(), note: '', hasVfx: false,
-    imgAssignee: '',
-    vfxAssignee: null,
-    vidAssignee: '',
-    ly: { folder: id, frames: [], totalFrames: 48, markedFrames: [], animFixState: 'none', animFixNote: '' },
-    vfx: createEmptyVfx(), stages: createEmptyStages()
-  });
+  db.shots.push(createEpisodeShot(id, getActiveEpisode()));
   inp.value = '';
   pushState({ title: '已新增镜头', body: `${getActiveEpisode()} 新增镜头 ${id}` });
 }

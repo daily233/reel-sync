@@ -9,6 +9,7 @@
     "build:win": "electron-builder --win --publish never"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "express": "^4.21.2",
     "multer": "^2.5.0",
     "ws": "^8.18.0"

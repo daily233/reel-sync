@@ -410,6 +410,7 @@ function buildArchiveDir(shot, stageKey, trackKey, episode) {
 // ==================== 4. Express + WebSocket 服务 ====================
 const app = express();
 app.use(express.json({ limit: '50mb' }));
+app.get("/sheetjs.js", (_req, res) => res.sendFile(path.join(path.dirname(require.resolve("@e965/xlsx")), "dist", "xlsx.full.min.js")));
 app.use(express.static(path.join(__dirname, '..', 'web'), {
   etag: false,
   lastModified: false,

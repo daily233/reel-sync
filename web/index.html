@@ -115,6 +115,7 @@
           <div id="manualAddShotWrap" style="display:flex;align-items:center;gap:6px;">
             <input id="manualShotId" type="text" placeholder="镜头号如 001" class="mono" style="width:110px;height:30px;padding:4px 8px;" />
             <button id="btnManualAddShot" class="btn-primary" style="height:30px;padding:0 12px;">+ 新建</button>
+            <button id="importExcel">导入表格</button><input hidden type="file" id="excelFile" accept=".xls,.xlsx">
           </div>
           <button id="btnOpenAdvanceStage" type="button" style="height:30px;padding:0 12px;">一键审片</button>
         </div>
@@ -401,5 +402,6 @@
 
   <script src="status.js"></script>
   <script src="app.js"></script>
+  <script src="excel.js"></script>
 </body>
 </html>
