@@ -170,8 +170,8 @@ function acceptState(state) {
   renderAll();
 }
 
-function pushState(notify = null, applyChange = null) {
-  if (!db || !isAdmin()) return Promise.resolve(false);
+function pushState(notify = null, applyChange = null, recoverPrimary = false) {
+  if (!db || (!isAdmin() && !(recoverPrimary && canRecoverPrimary()))) return Promise.resolve(false);
   applyChange?.();
   writeQueue ??= { rev: db._rev || 0, tail: Promise.resolve(), count: 0, failed: false };
   const queue = writeQueue;
@@ -324,9 +324,11 @@ function latestReviewComment(cell) {
 function getReviewLineage(shot, stage, track) {
   if (track === 'vfx') return [{ stage, cell: getCell(shot, stage, track) }];
   const index = STAGES.findIndex(item => item.key === stage);
-  return STAGES.slice(0, index + 1)
+  const lineage = STAGES.slice(0, index + 1)
     .filter(({ key }) => hasReviewStageStarted(shot, key))
     .map(({ key }) => ({ stage: key, cell: getCell(shot, key, track) }));
+  const reset = lineage.findLastIndex(({ cell }) => cell.hideEarlierReviews);
+  return reset < 0 ? lineage : lineage.slice(reset);
 }
 function getReviewPreview(shot, stage, track) {
   const lineage = getReviewLineage(shot, stage, track);
@@ -1986,8 +1988,17 @@ function effectivePerms(user) {
   return Object.fromEntries(permKeys.map(key => [key, Boolean(user.perms?.all || user.perms?.[key])]));
 }
 
+function canRecoverPrimary() {
+  return getCurrentUser()?.id === 'u_admin' && !hasPerm('manage') && !getUsers().some(u => u.perms?.all);
+}
+document.getElementById('btnRestoreAll').onclick = () => {
+  if (canRecoverPrimary()) pushState(null, () => {
+    getCurrentUser().perms = Object.fromEntries(permKeys.map(key => [key, true]));
+  }, true);
+};
 function renderManage() {
   const admin = hasPerm('manage');
+  document.getElementById('btnRestoreAll').classList.toggle('hidden', !canRecoverPrimary());
   const localInp = document.getElementById('cfgLocalImageDir');
   if (localInp) localInp.value = localStorage.getItem('reelsync_local_img_dir') || '';
   document.getElementById('sharedDirCard')?.classList.toggle('hidden', !admin);
@@ -2102,7 +2113,8 @@ window.toggleUserPerm = (uid, pk, checked) => {
   updateMemberPerms(uid, perms => {
     if (pk === 'all') return Object.fromEntries(permKeys.map(key => [key, checked]));
     perms[pk] = checked;
-    perms.all = (hasPerm('all') || (uid === currentUserId && Boolean(getCurrentUser()?.canRestoreAll))) && permKeys.every(key => key === 'all' || perms[key]);
+    const canRestore = uid === currentUserId && (uid === 'u_admin' || getCurrentUser()?.canRestoreAll);
+    perms.all = Boolean(hasPerm('all') || canRestore) && permKeys.every(key => key === 'all' || perms[key]);
     return perms;
   });
 };
@@ -3067,7 +3079,7 @@ function appendResetActions(container, track, targets, currentStatus) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = clearReview ? '清空（重置状态）' : '切回待制作';
-    button.title = clearReview ? '切回待制作并清空当前审核意见和附图，保留历史记录' : '保留当前审核意见和附图';
+    button.title = clearReview ? '切回待制作并清空该栏位全部审核意见、附图和历史记录，保留制作人和上传文件' : '保留当前审核意见和附图';
     button.disabled = !clearReview && currentStatus === 'todo';
     if (menu) button.dataset.batchStatus = clearReview ? 'clear' : 'todo';
     else button.id = clearReview ? 'btnClearReview' : 'btnResetReview';

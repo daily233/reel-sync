@@ -557,8 +557,17 @@ function requireLeader(req, res, next) {
 }
 
 // 同步状态（服务端权限校验 + 并发安全合并 + 评论防覆盖）
-app.post('/api/state', requireUser, requireLeader, (req, res) => {
+app.post('/api/state', requireUser, (req, res) => {
   const { nextState, notify, baseRev } = req.body || {};
+  const actorUser = req.reelUser;
+  const canManage = managesFolders(actorUser);
+  const recoverPrimary = !canManage && actorUser.id === 'u_admin'
+    && !db.users.some(user => user.perms?.all)
+    && Array.isArray(nextState?.users)
+    && nextState.users.some(user => user?.id === actorUser.id && user.perms?.all === true);
+  if (!recoverPrimary && !isLeaderOrAdmin(actorUser)) {
+    return res.status(403).json({ ok: false, error: '仅管理员或组长可操作' });
+  }
   if (!validState(nextState)) return res.status(400).json({ ok: false, error: '状态数据无效' });
   if (!Number.isSafeInteger(baseRev) || baseRev < 0) {
     return res.status(400).json({ ok: false, error: '状态版本号无效' });
@@ -567,12 +576,17 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
     return res.status(409).json({ ok: false, error: '主机状态已更新，请重新提交本次操作' });
   }
 
+  if (recoverPrimary) {
+    // Without manage, only restore the primary account. Ignore all other submitted edits.
+    const users = db.users.map(user => user.id === actorUser.id
+      ? { ...user, perms: { ...user.perms, all: true, manage: true } } : user);
+    commitState({ ...db, users }, actorUser);
+    return res.json({ ok: true, rev: db._rev });
+  }
   nextState.shots = mapMedia(nextState.shots, file => mediaPaths.get(file) || file);
   normalizeShotStatuses(nextState.shots);
-  const actorUser = req.reelUser;
   const actor = actorUser.name;
   const isAll = Boolean(actorUser?.perms?.all);
-  const canManage = managesFolders(actorUser);
   if (canManage) {
     nextState.config = { ...db.config, ...nextState.config };
   } else {
@@ -621,7 +635,8 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
       const rank = reviewRoleRank(actorUser);
       // Only a full administrator may promote a lower-ranked member to full access.
       const allowed = self
-        ? incoming && incoming.status === oldUser.status && (reviewRoleRank(incoming) <= rank || oldUser.canRestoreAll)
+        ? incoming && incoming.status === oldUser.status && (reviewRoleRank(incoming) <= rank
+          || oldUser.canRestoreAll || (oldUser.id === 'u_admin' && incoming.perms?.all === true))
         : rank > reviewRoleRank(oldUser) && (!incoming || isAll || rank > reviewRoleRank(incoming));
       if (!allowed) {
         return res.status(403).json({ ok: false, error: '无权管理该成员或授予相应权限' });
@@ -901,23 +916,26 @@ function batchReviewStatus(req, res, track) {
     const key = JSON.stringify([shot.uid, stage]);
     if (seen.has(key) || (!clearReview && cell.status === status && status !== 'rework')) continue;
     seen.add(key);
-    const time = nowTimeBJ();
-    const entry = {
-      id: randomUUID(), authorId: actor.id, time, recordedAt: Date.now(), user: actor.name, action: '批量切换状态',
-      fromStatus: cell.status, toStatus: status, images: []
-    };
-    entry.comment = status === 'rework' ? defaultReworkComment(stage) : historyStatusText(entry);
-    (cell.history ??= []).push(entry);
-    cell.status = status;
     if (clearReview) {
-      entry.action = '清空（重置状态）';
-      entry.clearedReview = true;
       cell.latestComment = '';
       cell.latestImages = [];
-    } else if (status === 'rework') {
-      cell.latestComment = entry.comment;
-      cell.latestImages = [];
+      cell.history = [];
+      if (stage !== 'draft') cell.hideEarlierReviews = true;
+      if (image && stage === 'draft') delete shot.precheck;
+    } else {
+      const time = nowTimeBJ();
+      const entry = {
+        id: randomUUID(), authorId: actor.id, time, recordedAt: Date.now(), user: actor.name, action: '批量切换状态',
+        fromStatus: cell.status, toStatus: status, images: []
+      };
+      entry.comment = status === 'rework' ? defaultReworkComment(stage) : historyStatusText(entry);
+      (cell.history ??= []).push(entry);
+      if (status === 'rework') {
+        cell.latestComment = entry.comment;
+        cell.latestImages = [];
+      }
     }
+    cell.status = status;
     if (status === 'todo') {
       if (reopenFinal || vfx) delete shot.finalized;
       if (image) cell.escalatedFromVideo = false;

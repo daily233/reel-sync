@@ -203,7 +203,6 @@
   function awaitingPrecheck(shot) {
     const cell = shot?.stages?.draft?.image;
     return Boolean(cell && getAssignee(shot, 'image') && cell.status === 'todo'
-      && !cell.version && !cell.files?.length && !cell.history?.length
       && !hasReviewStageStarted(shot, 'screening') && shot.precheck?.status !== 'started');
   }
 

@@ -12,6 +12,14 @@ const users = ['image', 'video', 'vfx', 'lead', 'admin', 'reviewer'].map((name, 
   password: 'test-only', status: 'approved',
   perms: [{ imgMake: true }, { vidMake: true }, { vidMake: true }, { imgReview: true }, { all: true }, { imgReview: true, vidReview: true }][i]
 }));
+const recovery = process.argv[2];
+if (recovery) {
+  users[0].perms = { manage: true, all: false };
+  users.find(u => u.id === 'u_admin').perms = recovery === 'fallback'
+    ? { all: false, manage: false }
+    : { all: false, manage: true, imgMake: false, imgReview: true, vidMake: true, vidReview: true };
+  if (recovery === 'preset') users[1].perms = { all: true };
+}
 const cell = status => ({ status, version: 0, history: [], files: [], latestImages: [], latestComment: '' });
 const shots = ['image', 'video', 'vfx'].map(id => ({
   id, uid: id, episode: 'EP401', note: '', hasVfx: id === 'vfx',
@@ -24,6 +32,10 @@ const shots = ['image', 'video', 'vfx'].map(id => ({
   vfx: { draft: cell('todo') },
   ly: { folder: id, markedFrames: [], frames: [], totalFrames: 48, animFixState: 'none' }
 }));
+shots[0].stages.draft.image.history.push(
+  { action: '审核返修', comment: '旧意见一', images: [] },
+  { action: '审核返修', comment: '旧意见二', images: [] }
+);
 fs.writeFileSync(path.join(dir, 'reelsync.json'), JSON.stringify({
   users, shots, config: { episode: 'EP401', episodes: ['EP401'], imageRoot: path.join(dir, 'images'),
     videoRoot: path.join(dir, 'videos'), historyRoot: path.join(dir, 'history'), lyRoot: dir, commentImageRoot: path.join(dir, 'comments'), commentImagePreviousRoots: [path.join(dir, 'old')] }
@@ -32,6 +44,41 @@ fs.writeFileSync(path.join(dir, 'reelsync.json'), JSON.stringify({
 async function test(browser) {
   const url = 'http://127.0.0.1:' + await require('../server').startServer();
   const state = async () => (await fetch(url + '/api/state')).json();
+  if (recovery) {
+    const before = await state();
+    const primary = data => data.users.find(u => u.id === 'u_admin');
+    assert.equal(primary(before).canRestoreAll, undefined);
+    assert.equal(primary(before).perms.all, false);
+    const manager = await browser.newContext();
+    assert.equal((await manager.request.post(url + '/api/login', { data: users[0] })).status(), 200);
+    before.users.find(u => u.id === 'image').perms.all = true;
+    assert.equal((await manager.request.post(url + '/api/state', {
+      data: { nextState: before, baseRev: before._rev }
+    })).status(), 403);
+    await manager.close();
+
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    await page.fill('#loginPhone', primary(before).phone);
+    await page.fill('#loginPassword', 'test-only');
+    await page.click('#btnConfirmLogin');
+    await page.waitForSelector('#masterTableBody td[data-col="id"]');
+    await page.locator('#btnViewManage').dispatchEvent('click');
+    const self = page.locator('#memberListWrap tr:has(input[value="admin"])');
+    const saved = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
+    if (recovery === 'fallback') await page.click('#btnRestoreAll');
+    else if (recovery === 'preset') await self.locator('select').selectOption({ label: '管理员' });
+    else await self.locator(`[data-perm="${recovery}"]`).check();
+    assert.equal((await saved).status(), 200);
+    await page.waitForFunction(() => !writeQueue);
+    assert.equal(await self.locator('select').inputValue(), '管理员');
+    assert.equal(primary(await state()).perms.all, true);
+    const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'reelsync.json'), 'utf8'));
+    assert.equal(primary(persisted).perms.all, true);
+    assert.equal(persisted.users.find(u => u.id === 'image').perms.all, false);
+    return;
+  }
   const checkLimited = data => {
     assert(!JSON.stringify(data).includes(dir));
     assert(!JSON.stringify(data).includes(encodeURIComponent(dir)));
@@ -211,20 +258,35 @@ async function test(browser) {
           await page.waitForFunction(track => db.shots.find(s => s.uid === track).stages.draft[track].status === 'approved', track);
         }
         const beforeClear = read();
+        if (track === 'image') {
+          assert.deepEqual(beforeClear.history.slice(0, 2).map(e => e.comment), ['旧意见一', '旧意见二']);
+        }
         await action(track + '-status', '#btnClearReview');
         const cleared = read();
         assert.equal(cleared.status, 'todo');
         assert.equal(cleared.latestComment, '');
         assert.deepEqual(cleared.latestImages, []);
-        assert.deepEqual(cleared.history.slice(0, -1), beforeClear.history);
+        assert.ok(beforeClear.history.filter(entry => entry.comment).length >= 2);
+        assert.deepEqual(cleared.history, []);
         assert.deepEqual(cleared.files, beforeClear.files);
-        assert.equal(cleared.history.at(-1).clearedReview, true);
-        await page.click('[data-edit-review]');
-        await page.click('[data-clear-review]');
-        await action('comment', '.review-edit-form button[type=submit]');
-        assert.equal(read().latestComment, '');
-        assert.deepEqual(read().latestImages, []);
-        assert.equal(read().history.find(e => e.id === approved.history.at(-1).id).comment, '');
+        assert.equal(cleared.version, beforeClear.version);
+        assert.doesNotMatch(await page.textContent('#dwHistoryList'), /旧意见|审核意见|送审/);
+        if (track === 'image') {
+          assert.equal(persisted(track).imgAssignee, 'image');
+          assert.equal(persisted(track).precheck, undefined);
+          assert.ok(cleared.version && cleared.files.length);
+          const table = page.locator('td.review-cell[data-shot="renamed"]').filter({ hasText: '制作前拍屏检查' });
+          assert.doesNotMatch(await table.innerText(), /旧意见|审核意见|送审|拍屏穿帮/);
+          await page.click('#precheckRework');
+          await page.fill('#quickReworkNote', '重新检查');
+          const sent = page.waitForResponse(r => r.url().endsWith('/api/precheck'));
+          await page.click('#quickReworkSubmit');
+          assert.equal((await sent).status(), 200);
+          await page.waitForFunction(() => !reviewRequest);
+          await page.click('#startProduction');
+          await page.waitForSelector('#startProduction', { state: 'detached' });
+          assert.equal(persisted(track).precheck.status, 'started');
+        }
         await page.evaluate(() => closeDrawer());
       }
       await page.click('td[data-col="id"][data-shot="vfx"]', { button: 'right' });
@@ -244,6 +306,13 @@ async function test(browser) {
       assert.equal(handed.vidAssignee, 'reviewer');
       assert.equal(handed.assignmentHistory.at(-1).assignee, 'reviewer');
       await open('vfx');
+      await page.click('[data-edit-review]');
+      await page.click('[data-clear-review]');
+      await action('comment', '.review-edit-form button[type=submit]');
+      const edited = persisted('vfx').vfx.draft;
+      assert.equal(edited.latestComment, '');
+      assert.deepEqual(edited.latestImages, []);
+      assert.equal(edited.history.at(-1).comment, '');
       await action('vfx-status', '#btnClearReview');
       assert.equal(persisted('vfx').vfx.draft.status, 'todo');
       assert.equal(persisted('vfx').vfx.draft.latestComment, '');
@@ -426,7 +495,7 @@ async function test(browser) {
     const shot = (await state()).shots.find(s => s.id === id);
     const target = id === 'vfx' ? shot.vfx.draft : shot.stages.draft[id];
     assert.equal(target.status, id === 'video' ? 'pending_1080' : 'pending');
-    assert.equal(target.history[0].authorId, user.id);
+    assert.equal(target.history.at(-1).authorId, user.id);
     assert.equal(target.latestComment, '送审');
     assert.equal(target.pendingUploadVersion, 1);
     assert.equal(target.files.length, image ? 2 : 1);
@@ -446,6 +515,12 @@ async function test(browser) {
   }
   assert.deepEqual(errors, []);
   console.log('permissions passed');
+}
+// Each recovery path needs a fresh server with no restoration marker.
+if (!recovery) {
+  for (const mode of ['all', 'imgMake', 'preset', 'fallback']) {
+    require('node:child_process').execFileSync(process.execPath, [__filename, mode], { stdio: 'inherit' });
+  }
 }
 chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] })
   .then(browser => test(browser).finally(() => browser.close()))
