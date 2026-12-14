@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { lanInterfaces, broadcastAddress } = require('./lan');
 const { isDeepStrictEqual } = require('node:util');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash } = require('crypto');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
 
@@ -184,8 +184,47 @@ db.shots.forEach(shot => {
   ensureHistoryIds(shot, db.users);
 });
 
-function publicState() {
-  return { ...db, users: db.users.map(({ password, ...user }) => user) };
+function managesFolders(user) {
+  return Boolean(user?.perms?.all || user?.perms?.manage);
+}
+
+// Keep file names for downloads. Only the host resolves references to disk paths.
+const mediaPaths = new Map();
+let limitedState, limitedSource;
+function mediaRef(file) {
+  if (!file || typeof file !== 'string') return file;
+  const ref = 'media/' + createHash('sha256').update(file).digest('hex') + '/' + path.win32.basename(file);
+  mediaPaths.set(ref, file);
+  return ref;
+}
+
+function mapMedia(data, transform) {
+  return JSON.parse(JSON.stringify(data, (key, value) => {
+    if (key === 'frames' && Array.isArray(value)) return value.map(transform);
+    if (typeof value !== 'string') return value;
+    if (key === 'diskPath' || key === 'path' || key === 'folder') return transform(value);
+    if (key === 'url' && value.startsWith('/api/media?p=')) {
+      const file = new URLSearchParams(value.split('?')[1]).get('p');
+      return '/api/media?p=' + encodeURIComponent(transform(file));
+    }
+    return value;
+  }));
+}
+
+function publicState(user) {
+  const manage = managesFolders(user);
+  if (!manage && limitedSource === db) return limitedState;
+  const state = { ...db, users: db.users.map(({ password, ...user }) => user) };
+  if (manage) return state;
+  const { episode, episodes, remindDays } = db.config;
+  // Rebuild the index once per committed state, retaining uncommitted review uploads.
+  mediaPaths.clear();
+  for (const upload of recentReviewUploads.values()) {
+    if (upload.expiresAt > Date.now()) mapMedia(upload.media, mediaRef);
+  }
+  limitedState = mapMedia({ ...state, config: { episode, episodes, remindDays } }, mediaRef);
+  limitedSource = db;
+  return limitedState;
 }
 
 const sessions = new Map();
@@ -322,7 +361,15 @@ function commitState(next, actor, vfxHandoff = null) {
   }
   saveDB({ ...next, reviewUploadTracking: true, _rev: (db._rev || 0) + 1 });
   for (const key of usedUploads) recentReviewUploads.delete(key);
-  broadcast('state:sync', publicState());
+  let limited, full;
+  for (const client of wss.clients) {
+    if (client.readyState !== 1) continue;
+    const user = sessionUser(client.sessionToken);
+    const message = managesFolders(user)
+      ? (full ??= JSON.stringify({ type: 'state:sync', payload: publicState(user) }))
+      : (limited ??= JSON.stringify({ type: 'state:sync', payload: publicState() }));
+    sendMessage(client, message);
+  }
   if (!actor) return;
   for (const { previous, shot, assignments } of changes) notifyShotChanges(previous, shot, assignments, actor);
 }
@@ -458,6 +505,11 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 wss.on('error', err => { if (server.listening) console.error('WebSocket server error:', err.message); });
 
+function sendMessage(client, message, size = Buffer.byteLength(message)) {
+  if (client.bufferedAmount > 0 && client.bufferedAmount + size > 64 * 1024 * 1024) client.terminate();
+  else client.send(message);
+}
+
 function broadcast(type, payload, acceptsUser) {
   const shared = JSON.stringify({ type, payload });
   const sharedSize = Buffer.byteLength(shared);
@@ -471,8 +523,7 @@ function broadcast(type, payload, acceptsUser) {
       msg = JSON.stringify({ type, payload: { ...payload, recipientId: user.id } });
       size = Buffer.byteLength(msg);
     }
-    if (c.bufferedAmount > 0 && c.bufferedAmount + size > 64 * 1024 * 1024) c.terminate();
-    else c.send(msg);
+    sendMessage(c, msg, size);
   });
 }
 
@@ -481,7 +532,7 @@ wss.on('connection', (ws, req) => {
   ws.on('error', () => ws.terminate());
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-  ws.send(JSON.stringify({ type: 'state:sync', payload: publicState() }));
+  ws.send(JSON.stringify({ type: 'state:sync', payload: publicState(sessionUser(ws.sessionToken)) }));
 });
 
 const heartbeat = setInterval(() => {
@@ -494,7 +545,7 @@ heartbeat.unref();
 wss.on('close', () => clearInterval(heartbeat));
 
 // 获取全量状态
-app.get('/api/state', (_req, res) => res.json(publicState()));
+app.get('/api/state', (req, res) => res.json(publicState(sessionUser(sessionToken(req)))));
 
 function canApproveTrack(actor, track) {
   return Boolean(actor?.perms?.all || actor?.perms?.[track === 'image' ? 'imgReview' : 'vidReview']);
@@ -516,11 +567,21 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
     return res.status(409).json({ ok: false, error: '主机状态已更新，请重新提交本次操作' });
   }
 
+  nextState.shots = mapMedia(nextState.shots, file => mediaPaths.get(file) || file);
   normalizeShotStatuses(nextState.shots);
   const actorUser = req.reelUser;
   const actor = actorUser.name;
   const isAll = Boolean(actorUser?.perms?.all);
-  const canManage = Boolean(isAll || actorUser?.perms?.manage);
+  const canManage = managesFolders(actorUser);
+  if (canManage) {
+    nextState.config = { ...db.config, ...nextState.config };
+  } else {
+    const config = { ...db.config };
+    for (const key of ['episode', 'episodes', 'remindDays']) {
+      if (Object.hasOwn(nextState.config, key)) config[key] = nextState.config[key];
+    }
+    nextState.config = config;
+  }
   const defEp = db.config?.episode || 'EP401';
   const currentCommentRoot = db.config.commentImageRoot || '';
   const requestedCommentRoot = canManage && Object.hasOwn(nextState.config, 'commentImageRoot')
@@ -716,7 +777,7 @@ app.post('/api/episodes/archive', requireUser, requireLeader, checkReviewRevisio
       : db.archivedEpisodes.filter(item => item.episode !== episode);
     commitState({ ...db, archivedEpisodes });
   }
-  res.json({ ok: true, state: publicState() });
+  res.json({ ok: true, state: publicState(req.reelUser) });
 });
 
 function appendReviewStatus(cell, actor, status, action, comment, images = []) {
@@ -750,7 +811,7 @@ app.post('/api/precheck', requireUser, requirePrecheck, checkReviewRevision, (re
   const precheck = { status, history: [...(previous.precheck?.history || []), entry] };
   const shot = { ...previous, precheck };
   commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, req.reelUser);
-  res.json({ ok: true, state: publicState() });
+  res.json({ ok: true, state: publicState(req.reelUser) });
 });
 
 app.post('/api/reviews/vfx-approve', requireUser, requireLeader, checkReviewRevision, (req, res) => {
@@ -797,7 +858,7 @@ app.post('/api/reviews/vfx-approve', requireUser, requireLeader, checkReviewRevi
     appendReviewStatus(video, actor, 'todo', '特效通过·推送混制');
   }
   commitState({ ...db, shots: db.shots.map(item => item === previous ? shot : item) }, actor, shot);
-  res.json({ ok: true, state: publicState() });
+  res.json({ ok: true, state: publicState(req.reelUser) });
 });
 
 function batchReviewStatus(req, res, track) {
@@ -869,7 +930,7 @@ function batchReviewStatus(req, res, track) {
     changed++;
   }
   if (changed) commitState(next, actor);
-  res.json({ ok: true, changed, state: publicState() });
+  res.json({ ok: true, changed, state: publicState(req.reelUser) });
 }
 app.post('/api/reviews/video-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'video'));
 app.post('/api/reviews/vfx-status', requireUser, requireLeader, checkReviewRevision, (req, res) => batchReviewStatus(req, res, 'vfx'));
@@ -944,7 +1005,7 @@ function advanceEpisodeStage(req, res, from) {
   const body = `${episode} 已推进 ${changed} 个，已进入${target.label}或后续环节 ${alreadyStarted} 个，未通过而保留 ${notApproved} 个，尚未进入当前环节 ${notStarted} 个，等待特效通过 ${waitingForVfx} 个`;
   const feedback = { title: `整集推进至${target.label}`, body };
   if (changed) commitState({ ...db, shots }, actor);
-  res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, waitingForVfx, feedback, state: publicState() });
+  res.json({ ok: true, changed, alreadyStarted, notApproved, notStarted, waitingForVfx, feedback, state: publicState(req.reelUser) });
 }
 
 app.post('/api/reviews/advance-stage', requireUser, requireLeader, checkReviewRevision, (req, res) => advanceEpisodeStage(req, res, req.body.from));
@@ -990,11 +1051,12 @@ app.post('/api/reviews/comment', requireUser, requireLeader, checkReviewRevision
   entry.images = attachments;
   entry.editedAt = nowTimeBJ();
   commitState(next);
-  res.json({ ok: true, state: publicState() });
+  res.json({ ok: true, state: publicState(req.reelUser) });
 });
 
 // 扫描视频总目录下的所有集数（及不分大小写检测 MP4 / FIX）
 app.post('/api/paths/scan-episodes', requireUser, requireLeader, (req, res) => {
+  if (!managesFolders(req.reelUser)) return res.sendStatus(403);
   const videoRoot = cleanWinPath(req.body?.videoRoot || db.config.videoRoot);
   const config = { ...db.config, videoRoot };
   if (!videoRoot || !fs.existsSync(videoRoot)) {
@@ -1017,16 +1079,20 @@ app.post('/api/paths/scan-episodes', requireUser, requireLeader, (req, res) => {
 
 // 一键同步当前集数的 LY 拍屏序列帧文件夹
 app.post('/api/ly/sync', requireUser, requireLeader, (req, res) => {
+  const manage = managesFolders(req.reelUser);
+  if (!manage && req.body?.lyRoot !== undefined) return res.sendStatus(403);
   const lyRoot = cleanWinPath(req.body?.lyRoot || db.config.lyRoot);
   const ep = String(req.body?.episode || db.config.episode || '').trim();
   if (!safeSegment(ep)) return res.status(400).json({ ok: false, error: '集数目录名无效' });
   if (!lyRoot || !fs.existsSync(lyRoot)) {
+    if (!manage) return res.json({ ok: true, synced: 0, message: '根目录无法访问' });
     let errCode = '';
     try { fs.statSync(lyRoot); } catch (e) { errCode = e.code || e.message; }
     return res.json({ ok: true, synced: 0, message: `根目录无法访问：${lyRoot}（${errCode || '路径不存在'}）。提示：请点击输入框旁「📂」直接选择文件夹，且确保主机端本机可访问该路径。` });
   }
   const epDir = findSubdirCaseInsensitive(lyRoot, ep);
   if (!fs.existsSync(epDir)) {
+    if (!manage) return res.json({ ok: true, synced: 0, message: '未找到集数目录' });
     let hint = '';
     try {
       const avail = fs.readdirSync(lyRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).slice(0, 8);
@@ -1257,15 +1323,16 @@ app.post('/api/upload', requireUser, uploadDisk.array('files', 50), (req, res) =
       if (upload.expiresAt <= now) recentReviewUploads.delete(key);
     }
     recentReviewUploads.set(reviewUploadKey(shot, stageKey, trackKey, user), {
-      version: verNum, files: savedFiles, expiresAt: now + 30 * 60 * 1000
+      version: verNum, files: savedFiles, media: { savedFiles, historyFiles, baselineRecord }, expiresAt: now + 30 * 60 * 1000
     });
     const archivedFiles = historyFiles.length ? historyFiles : savedFiles;
     if (member) {
       submitMemberMedia(shot, stageKey, trackKey, user, verNum, savedFiles, archivedFiles, baselineRecord, req.body.note);
     }
-    res.json({ ok: true, submitted: member, rev: db._rev, targetDir, files: savedFiles, historyFiles: archivedFiles, baselineRecord });
+    const result = { ok: true, submitted: member, rev: db._rev, files: savedFiles, historyFiles: archivedFiles, baselineRecord };
+    res.json(managesFolders(user) ? { ...result, targetDir } : mapMedia(result, mediaRef));
   } catch (err) {
-    res.status(500).json({ ok: false, error: `写入共享盘失败 (${targetDir}): ${err.message}` });
+    res.status(500).json({ ok: false, error: !managesFolders(req.reelUser) ? '写入共享盘失败' : `写入共享盘失败 (${targetDir}): ${err.message}` });
   } finally {
     partFiles.forEach(removeTemp);
     uploaded.forEach(file => removeTemp(file.path));
@@ -1389,7 +1456,7 @@ app.post('/api/comment-image', requireUser,
 
 // 读取配置目录中的共享盘媒体
 app.get('/api/media', (req, res) => {
-  const file = req.query.p;
+  const file = mediaPaths.get(req.query.p) || req.query.p;
   if (typeof file !== 'string' || !(IMAGE_EXT.test(file) || VIDEO_EXT.test(file))) return res.status(404).end();
   let realFile;
   try {

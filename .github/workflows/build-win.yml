@@ -36,6 +36,10 @@ jobs:
       - name: Build Unified ReelSync (统一单端)
         run: |
           npm run build:win
+          $asar = "dist/win-unpacked/resources/app.asar"
+          if (-not (Test-Path $asar)) { throw "Missing $asar" }
+          $asarList = npx --yes @electron/asar list $asar
+          if (-not ($asarList -match "call-bind-apply-helpers")) { throw "app.asar is missing call-bind-apply-helpers" }
           New-Item -ItemType Directory -Force -Path release_out
           $installers = @(Get-ChildItem dist -Filter *.exe -File)
           if ($installers.Count -eq 0) { throw 'No Windows installers were built' }

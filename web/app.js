@@ -857,7 +857,7 @@ lyDragButton.ondragstart = event => {
     event.preventDefault();
     return;
   }
-  if (window.reelDesktop?.startFileDrag) {
+  if (window.reelDesktop?.startFileDrag && hasPerm('manage')) {
     event.preventDefault();
     window.reelDesktop.startFileDrag(path);
     return;
@@ -949,6 +949,11 @@ document.getElementById('btnClearDraw').onclick = () => { if (!isAdmin()) return
 document.getElementById('btnDragOriginal').ondragstart = (e) => {
   const f = getCurFile();
   const fp = f?.diskPath || f?.path;
+  if (fp && !hasPerm('manage')) {
+    const url = new URL(lyDownloadURL(fp), location.href).href;
+    e.dataTransfer.setData('DownloadURL', 'application/octet-stream:' + f.name + ':' + url);
+    return;
+  }
   if (window.reelDesktop && fp) { e.preventDefault(); window.reelDesktop.startFileDrag(fp); }
   else showToast('拖出原图', fp || '当前文件尚未归档到共享盘，无法拖出原图');
 };
@@ -1067,7 +1072,7 @@ function renderDrawer() {
     document.getElementById('dwActionPanel').classList.add('hidden'); document.getElementById('dwHistoryWrap').classList.add('hidden');
     document.getElementById('dwStatusBadge').replaceChildren();
     document.getElementById('dwStageLabel').textContent = '拍屏序列帧';
-    document.getElementById('dwPathBar').textContent = `${db.config.lyRoot}\\${shot.ly.folder}`;
+    document.getElementById('dwPathBar').textContent = !hasPerm('manage') ? '' : `${db.config.lyRoot}\\${shot.ly.folder}`;
     drawLyCanvas(shot); return;
   }
 
@@ -1109,7 +1114,7 @@ function renderDrawer() {
     assigneeInfo.append(' ', button);
   }
   assigneeInfo.append(` ｜ 审核：${reviewer}`);
-  document.getElementById('dwPathBar').textContent = trackKey === 'image'
+  document.getElementById('dwPathBar').textContent = !hasPerm('manage') ? '' : trackKey === 'image'
     ? `${db.config.imageRoot}\\${assigneeLabel(assignee)}\\${stageKey === 'draft' ? '初稿' : (stageKey === 'screening' ? '审片' : '导审')}\\${shot.id}_1.png（同版覆盖）`
     : `${db.config.videoRoot}\\${selectedTask.episode}\\${stageKey === 'draft' ? 'MP4' : 'FIX'}\\${shot.id}.mp4（同名覆盖）`;
 
@@ -1982,7 +1987,7 @@ function effectivePerms(user) {
 }
 
 function renderManage() {
-  const admin = isAdmin();
+  const admin = hasPerm('manage');
   const localInp = document.getElementById('cfgLocalImageDir');
   if (localInp) localInp.value = localStorage.getItem('reelsync_local_img_dir') || '';
   document.getElementById('sharedDirCard')?.classList.toggle('hidden', !admin);
@@ -2121,6 +2126,7 @@ document.getElementById('btnAddMember').onclick = () => {
   pushState({ title: '添加成员成功', body: `已添加 ${name}（${phone}），请在下方勾选权限` });
 };
 window.pickDirInto = async (inputId) => {
+  if (inputId !== 'cfgLocalImageDir' && !hasPerm('manage')) return;
   if (!window.reelDesktop?.pickFolder) return showToast('仅桌面端支持', '请在 Windows 桌面端点击选择文件夹');
   const p = await window.reelDesktop.pickFolder();
   if (p) {
@@ -2129,7 +2135,7 @@ window.pickDirInto = async (inputId) => {
   }
 };
 document.getElementById('btnSaveConfig').onclick = () => {
-  if (!isAdmin()) return;
+  if (!hasPerm('manage')) return;
   db.config.videoRoot = document.getElementById('cfgVideoRoot').value.trim();
   db.config.imageRoot = document.getElementById('cfgImageRoot').value.trim();
   db.config.lyRoot = document.getElementById('cfgLyRoot').value.trim();
@@ -2203,7 +2209,7 @@ async function doLogin(silent = false) {
     await logoutRequest;
     await automaticLogin;
     user = await requestLogin(phone, password);
-    if (!db) acceptState(await fetchJSON('/api/state', { signal: AbortSignal.timeout(10000) }));
+    acceptState(await fetchJSON('/api/state', { signal: AbortSignal.timeout(10000) }));
   } catch (err) {
     errEl.textContent = err.message;
     errEl.style.color = '#f87171';
@@ -2382,6 +2388,12 @@ async function restoreLogin() {
 }
 
 function renderAll() {
+  if (!hasPerm('manage')) {
+    document.getElementById('sharedDirCard').classList.add('hidden');
+    document.querySelectorAll('#sharedDirCard input').forEach(input => { input.value = ''; });
+    document.getElementById('dwPathBar').textContent = '';
+    document.getElementById('headerPathSummary').textContent = '';
+  }
   if (!db) return;
   updateClock();
 
@@ -2430,7 +2442,7 @@ function renderAll() {
   if (regBadge) { regBadge.textContent = pendingCnt; regBadge.classList.toggle('hidden', pendingCnt === 0); }
   document.getElementById('page-main').classList.toggle('hidden', activePage !== 'main');
   document.getElementById('page-manage').classList.toggle('hidden', activePage !== 'manage');
-  document.getElementById('headerPathSummary').textContent = `视频：${db.config.videoRoot}\\${getActiveEpisode()}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
+  document.getElementById('headerPathSummary').textContent = !hasPerm('manage') ? '' : `视频：${db.config.videoRoot}\\${getActiveEpisode()}\\[MP4|FIX]\\镜头号.mp4 ｜ 图片：${db.config.imageRoot}\\制作人\\阶段\\镜头号_1.png`;
   try {
     renderEpisodeSidebar();
     renderAdvanceStageButton();
@@ -2482,6 +2494,7 @@ document.getElementById('btnShowEpSidebar')?.addEventListener('click', () => {
 });
 
 document.getElementById('btnOpenConfigFile').onclick = () => {
+  if (!hasPerm('manage')) return;
   if (window.reelDesktop) window.reelDesktop.openConfigFile();
   else showToast('配置文件说明', 'Windows 桌面端点击此按钮可直接用记事本打开 reelsync.config.json');
 };

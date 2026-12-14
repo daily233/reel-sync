@@ -26,12 +26,18 @@ const shots = ['image', 'video', 'vfx'].map(id => ({
 }));
 fs.writeFileSync(path.join(dir, 'reelsync.json'), JSON.stringify({
   users, shots, config: { episode: 'EP401', episodes: ['EP401'], imageRoot: path.join(dir, 'images'),
-    videoRoot: path.join(dir, 'videos'), historyRoot: path.join(dir, 'history'), lyRoot: dir }
+    videoRoot: path.join(dir, 'videos'), historyRoot: path.join(dir, 'history'), lyRoot: dir, commentImageRoot: path.join(dir, 'comments'), commentImagePreviousRoots: [path.join(dir, 'old')] }
 }));
 
 async function test(browser) {
   const url = 'http://127.0.0.1:' + await require('../server').startServer();
   const state = async () => (await fetch(url + '/api/state')).json();
+  const checkLimited = data => {
+    assert(!JSON.stringify(data).includes(dir));
+    assert(!JSON.stringify(data).includes(encodeURIComponent(dir)));
+    if (data.config) assert.deepEqual(Object.keys(data.config).sort(), ['episode', 'episodes']);
+  };
+  checkLimited(await state());
   const errors = [];
   const observers = {};
   for (const user of users) {
@@ -55,6 +61,46 @@ async function test(browser) {
     const id = user.name;
     const post = (route, data) => page.request.post(url + '/api/' + route, { data });
     await page.waitForSelector('#masterTableBody td[data-col="id"]');
+    const current = await (await page.request.get(url + '/api/state')).json();
+    checkLimited(await (await page.request.get(url + '/api/info')).json());
+    await page.locator('#btnViewManage').dispatchEvent('click');
+    assert(await page.isVisible('#cfgLocalImageDir'));
+    if (id === 'admin') {
+      assert.equal(current.config.imageRoot, path.join(dir, 'images'));
+      await page.waitForFunction(() => document.querySelector('#cfgImageRoot').value.endsWith('images'));
+      await page.fill('#cfgCommentImageRoot', path.join(dir, 'new-comments'));
+      const saved = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
+      await page.click('#btnSaveConfig');
+      assert.equal((await saved).status(), 200);
+      await page.waitForFunction(() => !writeQueue);
+      assert.equal((await (await page.request.get(url + '/api/state')).json()).config.commentImageRoot, path.join(dir, 'new-comments'));
+    } else {
+      checkLimited(current);
+      checkLimited(await page.evaluate(() => db));
+      assert(await page.isHidden('#sharedDirCard'));
+      assert.equal(await page.inputValue('#cfgVideoRoot'), '');
+      assert.equal(await page.textContent('#headerPathSummary'), '');
+      if (id === 'lead') {
+        assert.equal((await post('paths/scan-episodes', { videoRoot: dir })).status(), 403);
+        assert.equal((await post('ly/sync', { lyRoot: dir })).status(), 403);
+        checkLimited(await (await post('ly/sync', { episode: 'EP401' })).json());
+        const folder = path.join(dir, 'EP401', 'MovieRenders', 'image');
+        fs.mkdirSync(folder, { recursive: true });
+        const frame = path.join(folder, '001.png');
+        fs.writeFileSync(frame, 'frame');
+        assert.equal((await (await post('ly/sync', { episode: 'EP401' })).json()).synced, 1);
+        const synced = await state();
+        checkLimited(synced);
+        const ref = synced.shots[0].ly.frames[0];
+        assert.equal(await (await page.request.get(url + '/api/media?p=' + encodeURIComponent(ref))).text(), 'frame');
+        synced.config.imageRoot = '/forged';
+        assert.equal((await post('state', { nextState: synced, baseRev: synced._rev })).status(), 200);
+        const stored = JSON.parse(fs.readFileSync(path.join(dir, 'reelsync.json')));
+        assert.equal(stored.config.imageRoot, path.join(dir, 'images'));
+        assert.equal(stored.shots[0].ly.frames[0], frame);
+      }
+    }
+    await page.click('#brandHome');
     if (id === 'image' || id === 'video') {
       const uid = 'video'; // video owns the shot but lacks imgMake
       for (const status of ['started', 'rework']) {
@@ -290,6 +336,15 @@ async function test(browser) {
         try {
           const login = await manager.request.post(url + '/api/login', { data: users[0] });
           assert.equal(login.status(), 200);
+          const managed = await (await manager.request.get(url + '/api/state')).json();
+          assert.equal(managed.config.commentImageRoot, path.join(dir, 'new-comments'));
+          managed.config.historyRoot = path.join(dir, 'managed-history');
+          const updated = await manager.request.post(url + '/api/state', {
+            data: { nextState: managed, baseRev: managed._rev }
+          });
+          assert.equal(updated.status(), 200);
+          const verified = await (await manager.request.get(url + '/api/state')).json();
+          assert.equal(verified.config.historyRoot, managed.config.historyRoot);
           const forged = await state();
           const account = forged.users.find(u => u.id === 'image');
           account.canRestoreAll = true;
@@ -306,6 +361,9 @@ async function test(browser) {
         await change(() => self.locator('select').selectOption({ label: '氛围帧组员' }));
         const demoted = (await state()).users.find(u => u.id === 'u_admin');
         assert.equal(demoted.perms.manage, false);
+        checkLimited(await page.evaluate(() => db));
+        assert(await page.isHidden('#sharedDirCard'));
+        assert.equal(await page.inputValue('#cfgImageRoot'), '');
         assert.equal(demoted.perms.imgMake, true);
         assert.equal(demoted.canRestoreAll, undefined);
       }
@@ -360,6 +418,7 @@ async function test(browser) {
     const response = page.waitForResponse(r => r.url() === url + '/api/upload');
     await page.click('#btnDoSubmit');
     assert.equal((await response).status(), 200);
+    checkLimited(await (await response).json());
     await page.waitForSelector('#btnDoSubmit', { state: 'detached' });
     assert.equal(await page.isVisible('#btnDeleteCurFile'), false);
     assert.equal(await page.locator('#btnApprove').count(), 0);
@@ -373,7 +432,12 @@ async function test(browser) {
     assert.equal(target.files.length, image ? 2 : 1);
     assert.equal(await page.locator('[data-edit-review], #btnResetReview, #btnClearReview').count(), 0);
     for (const file of [target.files[0], target.versions[0].files[0]]) {
-      assert.equal(fs.readFileSync(file.diskPath, 'utf8'), id);
+      checkLimited(file);
+      for (const suffix of ['', '&download=1']) {
+        const media = await page.request.get(url + file.url + suffix);
+        assert.equal(media.status(), 200);
+        assert.equal(await media.text(), id);
+      }
     }
     if (id === 'image' || id === 'video') {
       await page.evaluate(() => { closeDrawer(); notices.length = 0; });
