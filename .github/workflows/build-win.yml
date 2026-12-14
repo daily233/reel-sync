@@ -28,7 +28,10 @@ jobs:
           echo "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          Remove-Item package-lock.json -ErrorAction SilentlyContinue
+          npm install --no-audit --no-fund
+          node -e "require('express'); require('exceljs'); require('call-bind-apply-helpers'); console.log('DEPS OK')"
 
       - name: Build Unified ReelSync (统一单端)
         run: |
