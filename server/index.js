@@ -3,7 +3,7 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
+const { lanInterfaces, broadcastAddress } = require('./lan');
 const { isDeepStrictEqual } = require('node:util');
 const { randomUUID } = require('crypto');
 const multer = require('multer');
@@ -1433,32 +1433,15 @@ app.use((err, _req, res, next) => {
 });
 
 function getLanIp() {
-  const nets = os.networkInterfaces();
-  const virtualRe = /vethernet|vmware|vmnet|virtual|vbox|wsl|hyper-v|docker|tap|tun|clash|mihomo|vpn|zerotier|tailscale|loopback|utun|meta|sangfor|easyconnect|wireguard|radmin|npcap|本地连接\*/i;
-  const physicalRe = /^(以太网|ethernet|wlan|wi-fi|wifi|en\d+|eth\d+)/i;
-  const candidates = [];
-  for (const [name, list] of Object.entries(nets)) {
-    const isVirt = virtualRe.test(name);
-    const isPhys = physicalRe.test(name);
-    for (const net of list || []) {
-      if (net.family === 'IPv4' && !net.internal && !net.address.startsWith('169.254.')) {
-        let score = 0;
-        if (isPhys) score += 150;
-        if (!isVirt) score += 100; else score -= 200;
-        if (net.address.startsWith('192.168.')) score += 60;
-        else if (net.address.startsWith('10.')) score += 30;
-        else if (/^172\.(1[6-9]|2\d|3[01])\./.test(net.address)) score += 20;
-        if (net.address.startsWith('198.18.')) score -= 300;
-        if (net.address.endsWith('.1')) score -= 40;
-        candidates.push({ address: net.address, score });
-      }
-    }
-  }
-  candidates.sort((a, b) => b.score - a.score);
-  return candidates[0]?.address || '127.0.0.1';
+  return lanInterfaces().lan?.address || '127.0.0.1';
 }
 
 function startDiscovery() {
+  const { lan } = lanInterfaces();
+  if (!lan) return;
+  const lanIp = lan.address;
+  const targets = [broadcastAddress(lan), '255.255.255.255'].filter(Boolean);
+  const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: `http://${lanIp}:${actualPort}` }));
   const udp = dgram.createSocket('udp4');
   let timer;
   const close = () => {
@@ -1466,18 +1449,24 @@ function startDiscovery() {
     server.off('close', close);
     try { udp.close(); } catch {}
   };
-  udp.on('error', err => { console.warn('UDP broadcast unavailable:', err.message); close(); });
+  const disable = err => {
+    console.warn('UDP broadcast unavailable:', err.message);
+    close();
+  };
+  udp.on('error', disable);
   server.once('close', close);
-  udp.bind(() => {
-    try { udp.setBroadcast(true); } catch (err) { console.warn(err.message); close(); return; }
-    const send = () => {
-      const msg = Buffer.from(JSON.stringify({ app: 'ReelSync', url: `http://${getLanIp()}:${actualPort}` }));
-      udp.send(msg, 41234, '255.255.255.255', () => {});
-    };
-    send();
-    timer = setInterval(send, 1000);
-    timer.unref();
-  });
+  const send = () => {
+    for (const target of targets) udp.send(msg, 41234, target, () => {});
+  };
+  // Never retry with a wildcard source if the adapter disappears.
+  try {
+    udp.bind(0, lanIp, () => {
+      try { udp.setBroadcast(true); } catch (err) { disable(err); return; }
+      timer = setInterval(send, 1000);
+      timer.unref();
+      send();
+    });
+  } catch (err) { disable(err); }
 }
 
 function listen(port) {

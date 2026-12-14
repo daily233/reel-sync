@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const dgram = require('dgram');
+const { allowedHost, lanInterfaces } = require('../server/lan');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { createHash } = require('crypto');
@@ -53,6 +54,8 @@ function httpUrl(raw) {
 
 // 局域网 UDP 自动发现主控服务端
 function discoverLanHost(timeoutMs = 2500) {
+  const interfaces = lanInterfaces();
+  if (!interfaces.lan) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
     let checking = false;
@@ -65,14 +68,14 @@ function discoverLanHost(timeoutMs = 2500) {
       resolve(url);
     };
     const timer = setTimeout(() => done(null), timeoutMs);
-    sock.on('message', async (buf) => {
+    sock.on('message', async (buf, remote) => {
       if (settled || checking) return;
       let url;
       try {
         const data = JSON.parse(buf.toString('utf8'));
         if (data.app === 'ReelSync') url = httpUrl(data.url);
       } catch {}
-      if (!url) return;
+      if (!url || url.hostname !== remote.address || !allowedHost(remote.address, true, interfaces)) return;
       checking = true;
       if (await isServerAlive(url.origin)) done(url.origin);
       checking = false;
@@ -187,6 +190,8 @@ function createTodoWindow() {
 
 async function isServerAlive(url) {
   try {
+    const target = httpUrl(url);
+    if (!target || !allowedHost(target.hostname)) return false;
     const r = await fetch(`${url.replace(/\/+$/, '')}/api/info`, { signal: AbortSignal.timeout(1200), redirect: 'error' });
     if (!r.ok) return false;
     const info = await r.json();
@@ -200,7 +205,7 @@ async function startClientFlow() {
   const override = httpUrl(process.env.REELSYNC_SERVER?.trim());
   const configured = httpUrl(String(activeCfg.serverUrl || '').trim());
   try {
-    let url = override?.href;
+    let url = override && allowedHost(override.hostname) ? override.href : null;
     if (!url && configured && await isServerAlive(configured.href)) url = configured.href;
     if (!url) url = await discoverLanHost(2500);
     if (win.isDestroyed() || attempt !== connectionAttempt) return;
