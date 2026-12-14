@@ -334,7 +334,7 @@ function notifyShotChanges(previous, shot, assignments, actor) {
     const maker = getAssignee(shot, track);
     broadcast('notify', {
       title: `${trackLabels[track]}制作人员 → ${assigneeLabel(maker)}`, body: shotLabel,
-      shotUid: shot.uid, track, maker
+      shotUid: shot.uid, track, maker, kind: 'assignment'
     }, user => maker ? user.name === maker : user.id === actor.id);
   }
   for (const [stage, track] of reviewCells) {
@@ -351,15 +351,15 @@ function notifyShotChanges(previous, shot, assignments, actor) {
     broadcast('notify', {
       title: queue === 'review' ? `${trackLabels[track]}${label}` : `${trackLabels[track]}${label} → ${assigneeLabel(maker)}`,
       body,
-      shotUid: shot.uid, track, maker
+      shotUid: shot.uid, track, maker, stage, kind: queue === 'review' ? 'review' : 'production'
     }, user => queue === 'review' ? forReview(track, user) : (maker ? user.name === maker : user.id === actor.id));
   }
   for (const stage of stages) {
     if (!shot.imageRevisionNotices?.[stage] || previous.imageRevisionNotices?.[stage]) continue;
-    broadcast('notify', { title: '氛围帧已修改', body: shotLabel, kind: 'image-revision' }, user => forReview('video', user));
+    broadcast('notify', { title: '氛围帧已修改', body: shotLabel, kind: 'image-revision', shotUid: shot.uid, stage, track: 'video', maker: getAssignee(shot, 'video') }, user => forReview('video', user));
   }
   if (shot.ly?.animFixState === 'wait_img_reviewer' && previous.ly?.animFixState !== 'wait_img_reviewer') {
-    broadcast('notify', { title: '拍屏已改完，待图审确认', body: shotLabel }, user => forReview('image', user));
+    broadcast('notify', { title: '拍屏已改完，待图审确认', body: shotLabel, kind: 'ly', shotUid: shot.uid, track: 'image', maker: getAssignee(shot, 'image') }, user => forReview('image', user));
   }
 }
 
@@ -458,13 +458,17 @@ const wss = new WebSocketServer({ server });
 wss.on('error', err => { if (server.listening) console.error('WebSocket server error:', err.message); });
 
 function broadcast(type, payload, acceptsUser) {
-  const msg = JSON.stringify({ type, payload });
-  const size = Buffer.byteLength(msg);
+  const shared = JSON.stringify({ type, payload });
+  const sharedSize = Buffer.byteLength(shared);
   wss.clients.forEach(c => {
     if (c.readyState !== 1) return;
+    let msg = shared;
+    let size = sharedSize;
     if (acceptsUser) {
       const user = sessionUser(c.sessionToken);
       if (!user || !acceptsUser(user)) return;
+      msg = JSON.stringify({ type, payload: { ...payload, recipientId: user.id } });
+      size = Buffer.byteLength(msg);
     }
     if (c.bufferedAmount > 0 && c.bufferedAmount + size > 64 * 1024 * 1024) c.terminate();
     else c.send(msg);
@@ -526,6 +530,7 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
   const commentImageRoot = cleanWinPath(requestedCommentRoot);
   const shotKey = (s) => `${s.episode || defEp}::${s.id}`;
   const oldMap = new Map(db.shots.map(shot => [shotKey(shot), shot]));
+  const renamedMembers = new Map();
 
   if (!canManage) {
     nextState.users = db.users;
@@ -536,6 +541,12 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
     }
     for (const oldUser of db.users) {
       const incoming = usersById.get(oldUser.id);
+      // Shots store names. Only treat an unambiguous change for the same member as a rename.
+      if (oldUser.name && incoming?.name && incoming.name !== oldUser.name
+        && !db.users.some(user => user !== oldUser && user.name === oldUser.name)
+        && !nextState.users.some(user => user !== incoming && user.name === incoming.name)) {
+        renamedMembers.set(oldUser.name, incoming.name);
+      }
       if (incoming) incoming.password ??= oldUser.password;
       if (isDeepStrictEqual(incoming, oldUser)) continue;
       const self = oldUser.id === actorUser.id;
@@ -579,7 +590,9 @@ app.post('/api/state', requireUser, requireLeader, (req, res) => {
       if (shot.vfx?.draft?.status === 'approved' && previous?.vfx?.draft?.status !== 'approved') {
         return res.status(400).json({ ok: false, error: '请通过特效审核面板确认通过并推送给接手人' });
       }
-      if (previous && getActiveVfxStage(shot) !== 'done' && (shot.vidAssignee || '') !== (previous.vidAssignee || '')) {
+      if (previous && getActiveVfxStage(shot) !== 'done'
+        && (shot.vidAssignee || '') !== (previous.vidAssignee || '')
+        && renamedMembers.get(previous.vidAssignee) !== (shot.vidAssignee || '')) {
         return res.status(400).json({ ok: false, error: '请先完成特效审核，再分配混制制作人' });
       }
     }

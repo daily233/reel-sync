@@ -8,6 +8,8 @@ function subscribe(channel, callback) {
 
 contextBridge.exposeInMainWorld('reelDesktop', {
   isDesktop: true,
+  setNotificationUser: user => ipcRenderer.send('notification-user', user),
+  notifyShot: task => ipcRenderer.send('notify-shot', task),
   openTodoWindow: () => ipcRenderer.send('open-todo-window'),
   setWindowMode: (mode) => ipcRenderer.send('set-window-mode', mode),
   openConfigFile: () => ipcRenderer.send('open-config-file'),

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, ipcMain, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -86,6 +86,9 @@ let serverUrl = '';
 let activeCfgPath = '';
 let activeCfg = null;
 let mainWin = null;
+let tray;
+let alerts;
+const { createAlerts } = require('./notifications');
 let todoWin = null;
 let connectionAttempt = 0;
 let hostStartup = null;
@@ -140,6 +143,10 @@ function ensureMainWin() {
   });
   mainWin.setMenuBarVisibility(false);
   restrictNavigation(mainWin);
+  mainWin.on('focus', () => alerts?.stop());
+  mainWin.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) alerts?.setUser(null);
+  });
   mainWin.on('closed', () => { mainWin = null; if (todoWin) todoWin.close(); });
   return mainWin;
 }
@@ -231,14 +238,41 @@ ipcMain.handle('get-app-version', () => APP_VERSION);
 ipcMain.on('open-todo-window', () => createTodoWindow());
 ipcMain.on('close-todo-window', () => { if (todoWin && !todoWin.isDestroyed()) todoWin.close(); });
 ipcMain.on('minimize-todo-window', () => { if (todoWin && !todoWin.isDestroyed()) todoWin.minimize(); });
-ipcMain.on('focus-main-shot', (_e, payload) => {
-  if (mainWin && !mainWin.isDestroyed()) {
-    if (mainWin.isMinimized()) mainWin.restore();
-    mainWin.show();
-    mainWin.focus();
-    mainWin.webContents.send('focus-shot', payload);
-  }
+function focusMain(payload) {
+  alerts?.stop();
+  if (!mainWin || mainWin.isDestroyed()) return;
+  if (mainWin.isMinimized()) mainWin.restore();
+  mainWin.show();
+  mainWin.focus();
+  if (payload) mainWin.webContents.send('focus-shot', payload);
+}
+
+function setupTray() {
+  app.setAppUserModelId(PKG.build?.appId || 'com.daily233.reelsync');
+  tray = new Tray(ICON_PATH);
+  tray.setToolTip('ReelSync 镜联');
+  const open = () => focusMain();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开主界面', click: open },
+    { label: '退出', click: () => app.quit() }
+  ]));
+  tray.on('click', open);
+  tray.on('double-click', open);
+  const blank = nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4), { width: 16, height: 16 });
+  alerts = createAlerts(tray, ICON_PATH, blank, Notification, focusMain);
+  app.once('will-quit', () => {
+    alerts.setUser(null);
+    tray.destroy();
+  });
+}
+
+ipcMain.on('notification-user', (event, user) => {
+  if (isMainPage(event)) alerts?.setUser(user);
 });
+ipcMain.on('notify-shot', (event, task) => {
+  if (isMainPage(event)) alerts?.notify(task);
+});
+ipcMain.on('focus-main-shot', (_event, payload) => focusMain(payload));
 ipcMain.on('open-config-file', () => { if (activeCfgPath) void shell.openPath(activeCfgPath).catch(console.warn); });
 ipcMain.on('open-external-url', (_e, url) => {
   const link = httpUrl(url);
@@ -551,7 +585,6 @@ ipcMain.handle('connect-to-server', async (event, rawUrl) => {
 });
 ipcMain.on('start-file-drag', (event, filePath) => {
   if (typeof filePath === 'string' && path.isAbsolute(filePath) && fs.existsSync(filePath)) {
-    const { nativeImage } = require('electron');
     const iconImg = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 48, height: 48 });
     try { event.sender.startDrag({ file: path.resolve(filePath), icon: iconImg }); }
     catch (err) { console.warn(err.message); }
@@ -559,6 +592,7 @@ ipcMain.on('start-file-drag', (event, filePath) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') setupTray();
   const res = loadOrCreateConfig();
   activeCfg = res.cfg;
   activeCfgPath = res.cfgPath;

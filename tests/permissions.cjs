@@ -33,10 +33,21 @@ async function test(browser) {
   const url = 'http://127.0.0.1:' + await require('../server').startServer();
   const state = async () => (await fetch(url + '/api/state')).json();
   const errors = [];
+  const observers = {};
   for (const user of users) {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     page.on('pageerror', error => errors.push(error.message));
+    if (['image', 'video'].includes(user.name)) {
+      await page.addInitScript(() => {
+        window.notices = [];
+        window.reelDesktop = {
+          setWindowMode() {},
+          notifyShot: task => window.notices.push(task),
+          onFocusShot: callback => { window.clickNotice = callback; }
+        };
+      });
+    }
     await page.goto(url);
     await page.fill('#loginPhone', user.phone);
     await page.fill('#loginPassword', user.password);
@@ -53,9 +64,37 @@ async function test(browser) {
       if (id === 'lead') {
         assert.equal((await post('reviews/image-status', approval)).status(), 200);
         assert.equal((await state()).shots[0].stages.draft.image.status, 'approved');
+        await observers.image.waitForFunction(() => notices.some(n => n.shotUid === 'image'));
+        await observers.video.waitForFunction(() => db.shots[0].stages.draft.image.status === 'approved');
+        assert.deepEqual(await observers.video.evaluate(() => notices.filter(n => n.shotUid === 'image')), []);
+        assert.deepEqual(await observers.image.evaluate(() => {
+          const notice = notices.find(n => n.shotUid === 'image');
+          clickNotice(notice);
+          return [notice.recipientId, selectedTask.shotId, selectedTask.stageKey, selectedTask.trackKey];
+        }), ['image', 'image', 'draft', 'image']);
+        await Promise.all(Object.values(observers).map(observer => observer.close()));
       } else {
+        await page.locator('#btnViewManage').dispatchEvent('click');
+        const name = page.locator('input[value="vfx"][onchange*="editUserField"]');
+        await name.fill('vfx-renamed');
+        const save = page.waitForResponse(r => r.url() === url + '/api/state' && r.request().method() === 'POST');
+        await name.blur();
+        assert.equal((await save).status(), 200);
+        const saved = await state();
+        assert.equal(saved.users.find(u => u.id === 'vfx').name, 'vfx-renamed');
+        const shot = saved.shots.find(s => s.uid === 'vfx');
+        assert.equal(shot.vfx.draft.status, 'pending');
+        for (const field of ['imgAssignee', 'vidAssignee', 'vfxAssignee']) {
+          assert.equal(shot[field], 'vfx-renamed');
+        }
+        saved.users.find(u => u.id === 'vfx').name = 'another-name';
+        shot.vidAssignee = 'video';
+        const rejected = await post('state', { nextState: saved, baseRev: saved._rev });
+        assert.equal(rejected.status(), 400);
+        assert.equal((await rejected.json()).error, '请先完成特效审核，再分配混制制作人');
+        const before = await state();
         before.shots[0].id = 'renamed';
-        assert.equal((await post('state', { nextState: before, baseRev })).status(), 200);
+        assert.equal((await post('state', { nextState: before, baseRev: before._rev })).status(), 200);
         assert.equal((await state()).shots[0].id, 'renamed');
       }
       await page.close();
@@ -117,7 +156,10 @@ async function test(browser) {
     for (const file of [target.files[0], target.versions[0].files[0]]) {
       assert.equal(fs.readFileSync(file.diskPath, 'utf8'), id);
     }
-    await page.close();
+    if (id === 'image' || id === 'video') {
+      await page.evaluate(() => { closeDrawer(); notices.length = 0; });
+      observers[id] = page;
+    } else await page.close();
   }
   assert.deepEqual(errors, []);
   console.log('permissions passed');

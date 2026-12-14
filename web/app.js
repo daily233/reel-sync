@@ -234,6 +234,9 @@ function connectWS() {
       const shot = task.shotUid && (deferredState || db)?.shots.find(item => item.uid === task.shotUid);
       if (task.shotUid && (!shot || getAssignee(shot, task.track) !== task.maker)) return;
       showToast(task.title, task.body, task);
+      if (!IS_TODO_ONLY && shot && currentUserId && task.recipientId === currentUserId && getCurrentUser()) {
+        window.reelDesktop?.notifyShot?.(task);
+      }
     }
   };
   socket.onclose = () => {
@@ -452,6 +455,7 @@ function renderRoleOptions() {
   const name = document.getElementById('currentUserName');
   const icon = document.getElementById('currentPermissionIcon');
   const user = getCurrentUser();
+  if (!IS_TODO_ONLY) window.reelDesktop?.setNotificationUser?.(user ? { id: user.id, name: user.name } : null);
   if (user) {
     currentRole = user.name;
     const admin = isAdmin();
@@ -1878,7 +1882,16 @@ window.handleTodoClick = (shotId, type, sk, tk, episode) => {
   else openTaskDrawer(shotId, sk, tk);
 };
 if (!IS_TODO_ONLY && window.reelDesktop?.onFocusShot) {
-  window.reelDesktop.onFocusShot(({ shotId, type, sk, tk, episode }) => handleTodoClick(shotId, type, sk, tk, episode));
+  window.reelDesktop.onFocusShot(target => {
+    if (!target.shotUid) {
+      return handleTodoClick(target.shotId, target.type, target.sk, target.tk, target.episode);
+    }
+    if (!getCurrentUser() || target.recipientId !== currentUserId) return;
+    const shot = db.shots.find(item => item.uid === target.shotUid);
+    if (!shot || (target.track === 'vfx' && !shot.hasVfx)) return;
+    const stage = target.stage || (target.track === 'vfx' ? 'draft' : getActiveStageKey(shot));
+    handleTodoClick(shot.id, target.kind === 'ly' ? 'ly' : 'task', stage, target.track, shot.episode);
+  });
 }
 
 document.getElementById('btnToggleTodoWin').onclick = () => {
